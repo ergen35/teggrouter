@@ -1,0 +1,11 @@
+node_modules
+
+# build output
+build
+dist
+*.bun
+
+# environment
+.env
+.env.*
+!.env.example
