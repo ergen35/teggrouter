@@ -17,10 +17,25 @@
 		"test:e2e": "playwright install && playwright test",
 		"storybook": "storybook dev -p 6006",
 		"build-storybook": "storybook build",
-		"auth:schema": "bunx auth generate --config src/lib/server/auth.ts --output ../../packages/db/src/auth.schema.ts --yes"
+		"auth:schema": "bunx auth generate --config src/lib/server/auth.ts --output ../../packages/db/src/auth.schema.ts --yes",
+		"create-admin": "bun run scripts/create-admin.ts"
 	},
 	"dependencies": {
-		"@teggrouter/db": "file:../../packages/db"
+		"@fontsource-variable/jetbrains-mono": "^5.3.0",
+		"@fontsource-variable/public-sans": "^5.3.0",
+		"@teggrouter/db": "file:../../packages/db",
+		"date-fns": "^4.4.0",
+		"decimal.js": "^10.6.0",
+		"layerchart": "^2.5.0",
+		"lucide-svelte": "^1.0.1",
+		"qrcode": "^1.5.4",
+		"rehype-sanitize": "^6.0.0",
+		"rehype-stringify": "^10.0.1",
+		"remark-gfm": "^4.0.1",
+		"remark-parse": "^11.0.0",
+		"remark-rehype": "^11.1.2",
+		"unified": "^11.0.5",
+		"zod": "^4.6.5"
 	},
 	"devDependencies": {
 		"@chromatic-com/storybook": "latest",
@@ -35,6 +50,7 @@
 		"@sveltejs/kit": "next",
 		"@sveltejs/vite-plugin-svelte": "^7.1.2",
 		"@types/node": "^24",
+		"@types/qrcode": "^1.5.6",
 		"@vitest/browser-playwright": "^4.1.8",
 		"@vitest/coverage-v8": "^4.1.8",
 		"auth": "^1.6.23",

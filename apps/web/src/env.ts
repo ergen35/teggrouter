@@ -1,12 +1,72 @@
 import { defineEnvVars } from '@sveltejs/kit/env';
+import { z } from 'zod';
 
+/**
+ * Every variable carries a `schema`, so an invalid value stops the app at boot rather than
+ * at the first request that needs it (§11). All are private and dynamic: a value inlined at
+ * build time would stop the same image from running in two environments.
+ */
 export const variables = defineEnvVars({
-	DATABASE_URL: { description: 'The database connection string.' },
+	DATABASE_URL: {
+		description: 'Postgres connection string, shared with the ingestion service.',
+		schema: z.string().url()
+	},
 	ORIGIN: {
-		description: 'The app origin (base URL), e.g. `http://localhost:5173`.'
+		description:
+			'Public URL of the app, e.g. `http://localhost:5173`. Consumed by adapter-node and by better-auth as its baseURL.',
+		schema: z.string().url()
 	},
 	BETTER_AUTH_SECRET: {
+		description: 'Secret used to sign tokens. 32 high-entropy characters in production.',
+		schema: z.string().min(32)
+	},
+	GOOGLE_CLIENT_ID: {
 		description:
-			'Secret used to sign tokens. For production use 32 characters generated with high entropy. See [Better Auth installation](https://www.better-auth.com/docs/installation).'
+			'Google OAuth client id. Optional: the Google provider is only registered when both Google variables are set, so the app boots without them and the sign-in page says so.',
+		schema: z.string().min(1).optional()
+	},
+	DODO_PAYMENTS_API_KEY: {
+		description:
+			'DodoPayments secret key. Optional: without it the app uses a local payment driver that credits the account without taking money, so the buy flow can be exercised before a processor exists.',
+		schema: z.string().min(1).optional()
+	},
+	GOOGLE_CLIENT_SECRET: {
+		description: 'Google OAuth client secret. See GOOGLE_CLIENT_ID.',
+		schema: z.string().min(1).optional()
+	},
+	LITELLM_ADMIN_BASE_URL: {
+		description:
+			'Base URL of the LiteLLM proxy admin API, e.g. `https://internal-litellm`. Optional: without it (or without the key) the app issues placeholder API keys that authenticate against nothing, and says so on the page.',
+		schema: z.string().url().optional()
+	},
+	LITELLM_ADMIN_API_KEY: {
+		description:
+			'LiteLLM master or admin key, used to mint and revoke per-user virtual keys. See LITELLM_ADMIN_BASE_URL.',
+		schema: z.string().min(1).optional()
+	},
+	RESEND_API_KEY: {
+		description:
+			'Resend API key. Optional: without it (or without EMAIL_FROM) transactional mail is written to LOCAL_MAIL_DIR instead of sent, so password reset and address verification work before a mail provider exists.',
+		schema: z.string().min(1).optional()
+	},
+	EMAIL_FROM: {
+		description:
+			'Sender address for transactional mail, e.g. `teggrouter <no-reply@teggrouter.com>`. Required alongside RESEND_API_KEY; without both, mail is written to disk.',
+		schema: z.string().min(1).optional()
+	},
+	LOCAL_MAIL_DIR: {
+		description:
+			'Where the local mail driver writes messages it would otherwise send. Development only; defaults to `.mail` inside the app directory.',
+		schema: z.string().min(1).optional()
+	},
+	R2_ACCOUNT_ID: {
+		description:
+			'Cloudflare R2 account id. Optional: without it, support attachments are stored on local disk under LOCAL_STORAGE_DIR so the upload path can be exercised before a bucket exists.',
+		schema: z.string().min(1).optional()
+	},
+	LOCAL_STORAGE_DIR: {
+		description:
+			'Where the local storage driver keeps uploaded files. Development only; defaults to `.storage` inside the app directory.',
+		schema: z.string().min(1).optional()
 	}
 });

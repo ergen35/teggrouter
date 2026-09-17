@@ -3,7 +3,14 @@
 	"compilerOptions": {
 		"rewriteRelativeImportExtensions": true,
 		"sourceMap": true,
-		"strict": true
+		"strict": true,
+		// `#lib/*` is a Node subpath import (see package.json). Vite and the better-auth CLI
+		// resolve it; TypeScript under `moduleResolution: "bundler"` does not, because the
+		// target carries no explicit extension. This mapping is what makes `bun run check`
+		// agree with what actually runs.
+		"paths": {
+			"#lib/*": ["./src/lib/*"]
+		}
 	},
 	"include": ["src"]
 }

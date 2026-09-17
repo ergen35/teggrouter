@@ -32,9 +32,50 @@ bun run db:generate   # write a migration from the schema
 bun run db:migrate    # apply pending migrations
 ```
 
+`db:generate` needs a TTY as soon as a change both **creates and drops** a table: drizzle-kit
+stops to ask whether the dropped one was renamed into the created one, and the prompt cannot
+be answered from a pipe. Split the change into two migrations — creations first, then the
+drop — and neither one is ambiguous. Guessing at the prompt is how a `DROP` turns into a
+`RENAME` that silently keeps the wrong table.
+
+While iterating locally, `bun run db:push` applies the schema straight to the database without
+writing a migration file, shortening the loop to `auth:schema` + `db:push`. Use `db:generate` +
+`db:migrate` for anything that gets committed — a pushed schema leaves no history to replay.
+
 Migrations live in `./migrations` and are read from disk at runtime, so they must be shipped
-alongside the app (they are not bundled by `vite build`). Import `migrationsFolder` from this
-package rather than hardcoding a relative path.
+alongside the app — `vite build` does not bundle them.
+
+Apply them through **`runMigrations(db)`, exported from this package**, not through a
+`migrate()` imported by the consumer. This package keeps its own `node_modules`, so the two
+copies of `drizzle-orm` produce structurally different classes and the consumer's migrator
+will not accept a client this one built.
+
+In a **built** deployment, set `DB_MIGRATIONS_DIR` to wherever the image copied this folder.
+The web app inlines this package into its server bundle (`ssr.noExternal`), so
+`import.meta.url` then points at the bundle and the derived path resolves to nothing. Running
+from source — development, the ingestion service — needs no variable.
+
+## Demonstration data
+
+```bash
+bun run db:seed                                   # catalogue only
+SEED_USER_EMAIL=you@example.com bun run db:seed   # plus a month of usage on that account
+bun run db:seed:reset
+```
+
+Everything it writes is invented: eight models with their fiches, a month of hourly
+availability samples, and — when `SEED_USER_EMAIL` names an existing account — a purchase, an
+admin adjustment, three notifications and about two hundred usage events. The balance it sets
+is the sum of those movements, so the credits page and the usage page tell the same story; a
+seed whose balance contradicts its own history teaches you to distrust the page you are
+testing.
+
+It **refuses to run against a non-local host** unless `SEED_ALLOW_REMOTE=1` is set. The rows
+it writes are indistinguishable from real ones, which is exactly why a mistake here would not
+announce itself.
+
+Usage events are the one place this crosses the §2 boundary — normally only the ingestion
+service writes them. That is deliberate and confined to this script.
 
 ## better-auth
 
@@ -61,3 +102,40 @@ rows), the `admin` plugin adds columns to `user` and `session`, and `twoFactor` 
 
 Do **not** use `auth migrate`. `better-auth/minimal` disables it deliberately — drizzle-kit is the
 only owner of migrations here, and letting both create tables is how the two schemas drift apart.
+
+### Joins
+
+`apps/web/src/lib/server/auth.ts` passes this package's whole `schema` namespace to the adapter and
+sets `advanced.database.joins: true`, so `/get-session` — which runs on every request — resolves in
+a single query instead of one per table. This only holds while every better-auth table has its
+`relations()`; the generator emits them, so what needs protecting is the `export * from
+'./auth.schema'` chain, not the relations themselves.
+
+A missing relation does **not** fail. The adapter logs `The model "…" was not found in the query
+object`, then `Falling back to regular query`, and goes on returning correct data at the old cost.
+After any change to the auth config, that log line is the only thing that will tell you the
+optimisation has switched itself off — worth a glance at the first session read.
+
+The way to break this from our side is to declare a second `relations(user, …)` in one of the
+modules under `src/schema/`. Drizzle keys relation configs by table, so ours would replace the
+generated `userRelations` and take `sessions`/`accounts`/`twoFactors` with it. Our tables
+therefore declare their relations **towards** `user` only; joining from the user side uses an
+explicit join.
+
+## Writing to a balance
+
+`user_billing.balance` is the source of truth — there is no ledger to sum it from. Every change
+must go through SQL:
+
+```ts
+await db.update(userBilling)
+  .set({ balance: sql`${userBilling.balance} - ${cost}` })
+  .where(eq(userBilling.userId, userId));
+```
+
+Reading the balance into the application and writing the new value back loses an update the
+moment two requests for the same user overlap, and nothing in the schema will catch it.
+
+Credit columns are `numeric(20, 6)`, which Drizzle returns as a **string**. Do the arithmetic in
+SQL or with `decimal.js` — never by way of a JS number: `100 - 0.15 - 0.4 - 0.3` is `99.150000`
+in `numeric` and `99.14999999999999` in floating point.

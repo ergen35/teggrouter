@@ -4,3 +4,9 @@ node_modules
 .env
 .env.*
 !.env.example
+
+# Claude Code: per-developer permission grants, not a project setting.
+.claude/settings.local.json
+
+# impeccable: the detector's hook cache, rebuilt on demand.
+.impeccable/hook.cache.json

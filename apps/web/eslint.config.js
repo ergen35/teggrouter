@@ -18,6 +18,7 @@ export default defineConfig(
 	svelte.configs.recommended,
 	prettier,
 	svelte.configs.prettier,
+	...storybook.configs['flat/recommended'],
 	{
 		languageOptions: { globals: { ...globals.browser, ...globals.node } },
 		rules: {
@@ -37,8 +38,29 @@ export default defineConfig(
 		}
 	},
 	{
-		// Override or add rule settings here, such as:
-		// 'svelte/button-has-type': 'error'
-		rules: {}
+		rules: {
+			// `packages/db` keeps its own node_modules, so a `drizzle-orm` imported here is a
+			// second copy whose types reject columns defined there. The package re-exports
+			// everything needed; importing from it keeps one copy in play.
+			'no-restricted-imports': [
+				'error',
+				{
+					paths: [
+						{
+							name: 'drizzle-orm',
+							message:
+								"Import operators from '@teggrouter/db' instead — two copies of drizzle-orm exist and their types are not interchangeable."
+						}
+					],
+					patterns: [
+						{
+							group: ['drizzle-orm/*'],
+							message:
+								"Import from '@teggrouter/db' instead — two copies of drizzle-orm exist and their types are not interchangeable."
+						}
+					]
+				}
+			]
+		}
 	}
 );

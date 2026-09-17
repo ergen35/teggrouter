@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="teggrouter">
+	<style>
+		:root { --mark: #006dc2; }
+		@media (prefers-color-scheme: dark) { :root { --mark: #3ba6f5; } }
+	</style>
+	<rect width="32" height="32" rx="7" fill="var(--mark, #006dc2)" />
+	<!-- The logotype's own letterform, cropped to a monogram — not an invented symbol. -->
+	<path
+		fill="#fafcfe"
+		d="M12.6 4h5v8h6.4v4.6h-6.4v7.3c0 1.6 1 2.4 2.6 2.4h3.8V31h-4.5c-4.6 0-7-2.4-7-7v-7.4h-4V12h4z"
+	/>
+</svg>

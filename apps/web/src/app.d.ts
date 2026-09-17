@@ -1,18 +1,16 @@
-import type { User, Session } from 'better-auth';
+import type { auth } from '#lib/server/auth';
 
-// See https://svelte.dev/docs/kit/types#app.d.ts
-// for information about these interfaces
+/**
+ * Inferred from the configured auth instance rather than from better-auth's base `User`:
+ * the base type knows nothing about `role`, `banned` or `twoFactorEnabled`, which the
+ * admin and twoFactor plugins add. Hard-coding a shape here would drift from the config.
+ */
 declare global {
 	namespace App {
 		interface Locals {
-			user?: User;
-			session?: Session;
+			user?: typeof auth.$Infer.Session.user;
+			session?: typeof auth.$Infer.Session.session;
 		}
-
-		// interface Error {}
-		// interface PageData {}
-		// interface PageState {}
-		// interface Platform {}
 	}
 }
 

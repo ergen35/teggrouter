@@ -26,3 +26,10 @@ test-results
 
 *storybook.log
 storybook-static
+
+# Playwright: the shared e2e session, re-created on every run.
+e2e/.auth/
+
+# Local driver state: mail that would have been sent, files that would have been uploaded.
+.mail/
+.storage/

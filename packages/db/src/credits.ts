@@ -1,0 +1,61 @@
+import { eq, sql } from 'drizzle-orm';
+import type { Database } from './index';
+import { creditPurchases, userBilling } from './schema/credits';
+
+export type PurchaseInput = {
+	userId: string;
+	/** The processor's own identifier. Unique, so a redelivered webhook cannot credit twice. */
+	dodoPaymentId: string;
+	amountCents: number;
+	credits: string;
+};
+
+export type PurchaseResult = { applied: boolean; purchaseId: string | null };
+
+/**
+ * Records a successful purchase and credits the balance, in one transaction.
+ *
+ * Lives in the package because two services need it and it must not drift: the web app runs
+ * it for a locally-driven purchase, and the ingestion service runs it from the DodoPayments
+ * webhook. Two implementations of the money path is one too many.
+ *
+ * Idempotent by construction. The unique constraint on `dodo_payment_id` decides; a second
+ * delivery of the same payment returns `applied: false` and changes nothing. Webhooks are
+ * delivered at-least-once, so this is the normal case, not the exceptional one.
+ */
+export async function applySuccessfulPurchase(
+	database: Database,
+	input: PurchaseInput
+): Promise<PurchaseResult> {
+	return database.transaction(async (tx) => {
+		const inserted = await tx
+			.insert(creditPurchases)
+			.values({
+				userId: input.userId,
+				dodoPaymentId: input.dodoPaymentId,
+				amountCents: input.amountCents,
+				creditsGranted: input.credits,
+				status: 'succeeded',
+				completedAt: new Date()
+			})
+			.onConflictDoNothing({ target: creditPurchases.dodoPaymentId })
+			.returning({ id: creditPurchases.id });
+
+		if (inserted.length === 0) return { applied: false, purchaseId: null };
+
+		await tx
+			.update(userBilling)
+			.set({
+				// Arithmetic in SQL: reading the balance into JS and writing it back loses an
+				// update the moment two payments for one account land together.
+				balance: sql`${userBilling.balance} + ${input.credits}`,
+				lastPurchaseCredits: input.credits,
+				// A fresh top-up re-arms the low-balance alert (§8.6).
+				lowBalanceAlertSentAt: null,
+				updatedAt: new Date()
+			})
+			.where(eq(userBilling.userId, input.userId));
+
+		return { applied: true, purchaseId: inserted[0].id };
+	});
+}
