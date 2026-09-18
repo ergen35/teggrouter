@@ -8,22 +8,32 @@ Plateforme de routing et de revente d'accès à des modèles IA (GPT, Claude, et
 
 ## 1. Vision & modèle économique
 
-teggrouter permet à des développeurs d'accéder à plusieurs modèles IA (GPT, Claude, et d'autres selon le catalogue) via une seule API compatible OpenAI, à un tarif inférieur à celui des fournisseurs officiels, en s'appuyant sur un fournisseur tiers proposant ces modèles à bas coût.
+teggrouter permet à des développeurs d'accéder à plusieurs modèles IA (**claude, gpt, qwen, deepseek, glm**) via une API compatible OpenAI, à un tarif inférieur à celui des fournisseurs officiels, en s'appuyant sur un fournisseur tiers proposant ces modèles à bas coût.
 
-- **Usage principal** : une API (`api.teggrouter.com`) que les utilisateurs intègrent directement dans leurs outils de coding (Cursor, Codex, Zed, Continue, Cline, etc.). Il n'y a pas de chat web dans l'interface pour le moment.
-- **Facturation** : par système de crédits prépayés. Les forfaits ci-dessous font seuls autorité sur le prix du crédit — il n'y a pas de taux unique affiché, les trois paliers donnent 260, 300 et 330 crédits par dollar. Les crédits sont **sécables** : une requête peut coûter 0.15 crédit, d'où le stockage en `numeric(20, 6)` (§5).
+- **Usage principal** : une API (`api.teggrouter.com`) que les utilisateurs intègrent directement dans leurs outils de coding (Cursor, Codex, Zed, Continue, Cline, etc.). Il n'y a pas de chat web dans l'interface pour le moment. **Plusieurs surfaces sont exposées** — `/v1/chat/completions`, `/v1/responses` et `/v1/messages` — parce que les outils visés ne parlent pas tous la même : Codex utilise Responses nativement, Cursor et Zed parlent chat-completions, et les clients Claude natifs attendent `/v1/messages` (§8.1, §12).
+- **Facturation** : par système de crédits prépayés. Les forfaits ci-dessous font seuls autorité sur le prix du crédit — il n'y a pas de taux unique affiché, les trois paliers donnent 320, 333 et 340 crédits par dollar. Les crédits sont **sécables** : un prix de tranche vaut 3.5 crédits, d'où le stockage en `numeric(20, 6)` (§5). Sans cette divisibilité, la granularité entière ferait sauter la marge de 39 % à 54 % d'un cran de prix à l'autre.
 - **Forfaits actuels** :
 
-  | Forfait | Crédits | Marge approximative |
+  | Forfait | Crédits | Crédits par dollar |
   |---|---|---|
-  | 25$ | 6 500 crédits | ~7 000 |
-  | 60$ | 18 000 crédits | ~15 000 |
-  | 100$ | 33 000 crédits | ~23 000 |
+  | 25$ | 8 000 | 320 |
+  | 60$ | 20 000 | 333 |
+  | 100$ | 34 000 | 340 |
+
+  ⚠️ **Les crédits par dollar doivent rester croissants avec la taille du forfait.** Ils ne l'étaient pas — 320 → **300** → 340 — et le forfait intermédiaire était donc moins avantageux que le petit : deux packs à 25 $ donnaient 16 000 crédits pour 50 $, quand les 10 $ suivants n'en ajoutaient que 2 000. Un utilisateur le calcule depuis `/pricing` en deux divisions. Le forfait 60 $ est passé de 18 000 à 20 000 crédits pour rétablir la progression.
 
 - **Paiement** : DodoPayments, utilisé strictement comme **processeur de paiement** (encaissement + notification de succès/échec), facturé en $ uniquement (pas d'autre devise à gérer). Il ne porte aucune logique de crédit ou d'usage — voir §8.2.
 - **Politique de remboursement** : aucun remboursement n'est possible, quel que soit le motif — page publique dédiée (§7.1), référencée depuis le parcours d'achat.
 - **Fournisseur unique, sans repli** : si le fournisseur tombe, la plateforme passe en mode maintenance. Conséquence assumée.
-- **Facturation strictement sur `usage.credits` du fournisseur** : pas de calcul de coût maison (ni par token, ni par palier — des paramètres comme `reasoning_effort` influencent le coût sans être documentés précisément par le fournisseur). Tant que ce champ n'existe pas dans la réponse (situation actuelle), la requête n'est pas débitée — dépendance externe assumée, voir §8.1bis.
+- **Facturation par tranche, calculée localement** : le fournisseur facture une **requête réussie** selon le *total* de tokens — entrée plus sortie — par paliers, et non au token. Les tokens en cache et de raisonnement sont déjà inclus dans ce total et ne sont pas comptés deux fois. Le coût est donc une fonction fermée d'une seule variable que nous calculons nous-mêmes ; il n'y a **aucun champ de coût à lire** dans leur réponse. Voir §8.1bis pour la fonction et son assiette.
+
+  > 🛑 **Cette section a longtemps dit l'inverse** : « facturation strictement sur `usage.credits` du fournisseur, pas de calcul de coût maison (ni par token, ni par palier), et pas de débit tant que ce champ n'existe pas ». Les trois clauses sont caduques. L'objection qui les motivait — *« des paramètres comme `reasoning_effort` influencent le coût sans être documentés »* — est explicitement close par le fournisseur, qui inclut les tokens de raisonnement dans le total. Et le champ `usage.credits` n'existe pas et n'est pas annoncé : attendre qu'il apparaisse revenait à ne jamais facturer.
+
+- **Tarifs bas assumés, marge sous 50 %.** La grille vise **moins de 50 % de marge**, souvent moins. Ce n'est pas un défaut de conception à corriger plus tard : c'est la politique.
+
+- **Le crédit vendu est une dette d'inférence.** Le taux d'achat chez le fournisseur ne dicte pas la trésorerie : la marge est prélevée avant rechargement, et seul le reliquat repart en cauris. Tout crédit vendu et non dépensé engage donc des cauris qu'il faut avoir en face. La réserve à maintenir vaut `crédits en circulation × max(cauris ÷ crédits)` sur **toutes** les tranches — le pire rapport, jamais le moyen, parce que l'utilisateur dépense son solde comme il l'entend et rien ne le contraint à une répartition. Règle utile : **la part du revenu d'un forfait retirable en sécurité est exactement la marge de sa tranche la moins rentable** (§8.1bis, et l'écran §7.3 qui la calcule).
+
+- **La tranche est un argument commercial.** Une requête de 90 000 tokens coûte le même prix qu'une de 15 000 — l'inverse du modèle au token, où le gros contexte punit. C'est un avantage réel pour l'usage agentique, à mettre en avant sur `/`, `/pricing` et l'onglet Pricing du catalogue. Contrepartie assumée : le prix plancher d'une requête rend teggrouter structurellement non compétitif sur la complétion inline, un appel par pause de frappe. Les guides d'intégration (§7.1) privilégient donc les outils agentiques.
 - **Alerte de solde bas** : un seul e-mail envoyé lorsqu'il reste moins de 10% des crédits du **dernier achat réussi**. Un compte crédité uniquement par ajustement admin, sans achat, n'a pas de seuil et ne déclenche donc pas d'alerte — voir §8.6.
 - **Catalogue de modèles public** : à la manière d'OpenRouter, une liste consultable sans connexion et une fiche détaillée par modèle avec onglets Pricing/Uptime/Performance/Integration, plus une description longue rédigée en markdown (voir §7.1, §7bis, §8.10).
 - **Documentation d'intégration par outil** : une page dédiée par outil de coding supporté. Priorité aux trois premiers guides : **Codex, Cursor, Zed** (voir §7.1).
@@ -80,7 +90,7 @@ Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"`. Le pa
                     │  - héberge les Inngest functions (serve())      │
                     │  - reçoit le webhook DodoPayments               │
                     │  - VALIDE le paiement et CRÉDITE le solde       │
-                    │  - lit usage.credits, débite si présent         │
+                    │  - calcule la tranche, débite si réussie        │
                     │  - health-check GET /health (LiteLLM)           │
                     │  - notifie le staff via Telegram                │
                     │  - envoie les e-mails transactionnels (Resend)  │
@@ -245,6 +255,12 @@ apps/web/
 │   │   │   ├── stats/
 │   │   │   │   └── admin-stats.ts
 │   │   │   └── cache.ts
+│   │   ├── pricing.ts                  # tierFor / creditsFor / evaluate / recommendSaleTiers /
+│   │   │                                # billableTokens (§8.1bis). HORS de server/ : l'écran admin
+│   │   │                                # évalue en direct dans le navigateur et le serveur
+│   │   │                                # revalide avec le MÊME code — deux implémentations
+│   │   │                                # dériveraient, sur les seuls chiffres qui décident si la
+│   │   │                                # plateforme gagne de l'argent
 │   │   ├── permissions.ts              # createAccessControl : rôles user/moderator/admin (§6.2).
 │   │   │                                # HORS de server/ : le client better-auth doit recevoir
 │   │   │                                # le même `ac`/`roles`, et SvelteKit interdit d'importer
@@ -261,6 +277,9 @@ apps/web/
 │   │   │   ├── uploads.remote.ts
 │   │   │   ├── account.remote.ts       # query: getAccountSettings / command: updateMarketingOptIn, deleteAccount
 │   │   │   ├── notifications.remote.ts # query: listNotifications / command: markAsRead
+│   │   │   ├── admin-billing.remote.ts # query: getBillingPolicy / command: applyBillingPolicy
+│   │   │   │                           #   requireAdminActor() strict — cette table porte le taux
+│   │   │   │                           #   d'achat, jamais visible d'un modérateur
 │   │   │   └── admin.remote.ts         # query: listUsers, getUserDetail, listPayments, getStats,
 │   │   │                               #        listSupportTickets, getSupportTicket
 │   │   │                               # command: banUser, unbanUser, addCreditAdjustment (additif
@@ -340,6 +359,7 @@ apps/web/
 │   │   │       │   ├── +page.svelte
 │   │   │       │   └── [slug]/
 │   │   │       │       └── edit/       # ModelDocEditor (markdown + preview mdsvex)
+│   │   │       ├── billing/            # admin uniquement — évaluateur de rentabilité (§7.3)
 │   │   │       └── settings/
 │   │   │           └── security/       # admin uniquement
 │   │   ├── banned/
@@ -369,6 +389,7 @@ packages/db/
 │   ├── auth.schema.ts                  # GÉNÉRÉ par `bun run auth:schema` depuis apps/web
 │   └── schema/                         # tables métier (§5)
 │       ├── columns.ts                  # helpers credits() = numeric(20,6), tstz() = timestamptz
+│       ├── billing.ts                   # billing_pricing (grilles versionnées, append-only)
 │       ├── credits.ts                  # user_billing, credit_purchases, credit_adjustments
 │       ├── usage.ts                    # usage_events, litellm_keys
 │       ├── models.ts                   # models, model_docs, model_health_checks
@@ -406,23 +427,26 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 - **litellm_keys** — `id`, `user_id` (cascade), `litellm_key_id` (**unique**, sert à révoquer via l'API admin), `name`, `key_prefix`, `last_used_at`, `revoked_at`, `created_at`. La clé en clair n'est **jamais** stockée : LiteLLM ne la renvoie qu'une fois
 - **credit_purchases** — `id`, `user_id` (nullable, `set null`), `dodo_payment_id` (**unique** — les webhooks sont livrés *at-least-once*, sans cette contrainte un rejeu crédite deux fois), `amount_cents`, `credits_granted` (> 0), `status` (`pending`/`succeeded`/`failed`), `created_at`, `completed_at`
 - **credit_adjustments** — `id`, `user_id` (nullable, `set null`), `amount` (signé, ≠ 0), `label` (`gift`/`bonus`/`reconciliation`/`correction`), `reason` (obligatoire), `created_by`, `created_at`
-- **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`error`/`timeout`), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois), `created_at`. Le `request_id` sert aussi de clé vers le log brut du prompt/réponse en R2 (§8.7), pas de contenu de prompt en Postgres
+- **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`error`/`timeout`), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois), `pricing_id` (nullable, `set null` → `billing_pricing`), `created_at`. Le `request_id` sert aussi de clé vers le log brut du prompt/réponse en R2 (§8.7), pas de contenu de prompt en Postgres. `pricing_id` enregistre **quelle version de grille a produit `cost_credits`** : sans lui, un débit cesse d'être explicable au premier reprix — la ligne dit 16 crédits, la grille en vigueur en dit 18, et rien ne rappelle que les deux étaient justes au moment où elles ont été écrites
 - **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms` — alimentée par `GET /health` LiteLLM (§8.1ter)
 - **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent), `display_name`, `provider`, `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `sort_order`, `released_at`
+  > ⚠️ **`models` ne porte aujourd'hui ni famille ni surface API.** Les cinq familles (claude, gpt, qwen, deepseek, glm) ne sont exprimables que par le texte libre `provider` ou par convention de nommage, et rien ne dit quelles surfaces un modèle accepte. À trancher avant de brancher les trois surfaces du §8.1 : soit deux colonnes explicites, soit l'acceptation que `ModelIntegrationTab` continue d'annoncer une seule URL de base pour tout le catalogue. Le seed contient par ailleurs gemini et llama, qui ne sont pas au catalogue voulu, et pas de glm.
+
 - **model_docs** — `model_slug` (FK), `content_md` (texte markdown, rendu via §8.10), `updated_at`, `updated_by`
 - **support_tickets** — `id`, `user_id` (cascade), `subject`, `status` (`open`/`pending`/`closed`), `assigned_to` (nullable, `set null` — assigné au premier membre du staff qui répond via `replyToTicket`, réassignable par un admin), `escalated_at` (nullable — l'action « Signaler à un admin » du modérateur, §6.2), `created_at`, `updated_at`
 - **support_messages** — `id`, `ticket_id` (cascade), `author_type` (`user`/`staff`), `author_id` (nullable, `set null` : un compte supprimé laisse le fil lisible), `body`, `created_at`
 - **support_attachments** — `id`, `message_id` (cascade), `r2_key` (**unique**, clé de l'objet R2), `filename`, `content_type`, `size_bytes`, `created_at`
-- **system_messages** — `id`, `kind` (`banner`/`popup`), `variant` (`info`/`warning`/`critical`), `title`, `body`, `is_active`, `starts_at`, `ends_at`, `created_by`, `created_at`. Global, donc **pas de `user_id`** — à distinguer d'une annonce, qui est personnelle et atterrit dans la cloche (§8.13). ✅ **Écart comblé** : `(admin)/admin/system-messages` gère désormais cette table (§7.3). Il reste une moitié — rien côté public ne lit encore `system_messages`, donc un message enregistré ne change rien pour un visiteur, ce que l'écran dit en toutes lettres plutôt que de laisser croire à une diffusion
+- **billing_pricing** — `id`, `cauris_per_usd`, `cost_tiers` (JSONB), `sale_tiers` (JSONB), `note` (obligatoire), `created_by` (`set null`), `created_at`. **Append-only : la ligne la plus récente fait foi, aucune n'est jamais modifiée.** Écraser une grille en place rendrait inexplicables tous les débits déjà pointés dessus par `usage_events.pricing_id`. Les deux listes de tranches sont du JSONB et non des tables filles parce qu'une grille est une *valeur* — toujours lue entière, toujours écrite entière, jamais interrogée tranche par tranche ; l'éclater en lignes achèterait des clés étrangères qu'on ne suit jamais au prix d'un ordre à rétablir à chaque lecture. 🔒 `cauris_per_usd` et `cost_tiers` sont ce que **nous** payons : seul `admin-billing.remote.ts` lit cette table, derrière `requireAdminActor()`
+- **system_messages** — `id`, `kind` (`banner`/`popup`), `variant` (`info`/`warning`/`critical`), `title`, `body`, `is_active`, `starts_at`, `ends_at`, `created_by`, `created_at`. Global, donc **pas de `user_id`** — à distinguer d'une annonce, qui est personnelle et atterrit dans la cloche (§8.13). ✅ **Écart comblé des deux côtés** : `(admin)/admin/system-messages` gère cette table (§7.3) et `routes/+layout.svelte` la lit — `SystemBanner` au-dessus de chaque page, `PromoPopup` une fois par visiteur, pour les visiteurs anonymes comme pour les comptes connectés. La query publique n'est pas gardée et n'a pas à l'être : sa projection ne rend que les quatre colonnes affichées et ne retourne qu'une ligne active **et** dans sa fenêtre, si bien qu'une maintenance programmée pour une date non annoncée ne se lit pas depuis cet endpoint avant l'heure
 - **user_notifications** — `id`, `user_id`, `type` (`credit_adjustment`/`purchase_confirmation`/`announcement`), `title`, `body`, `related_id`, `read_at` (nullable), `created_at` — alimente la cloche de notifications de l'utilisateur ; couvre les ajustements de crédit, les confirmations de recharge, et les annonces diffusées par un admin (`sendAnnouncement`)
 
-> **Note sur le calcul du coût en crédits** (rappel) : teggrouter ne calcule aucun coût lui-même — le service d'ingestion lit uniquement `usage.credits` dans la réponse du fournisseur. Tant que ce champ n'existe pas, `cost_credits` reste `null` et la requête n'est pas débitée.
+> **Note sur le calcul du coût en crédits** (rappel) : le coût se calcule chez nous, depuis le total de tokens de la requête appliqué à la grille en vigueur (§8.1bis). Il n'y a aucun champ de coût à lire dans la réponse du fournisseur. `cost_credits` reste `null` quand la requête a échoué — elle n'est alors pas facturée par le fournisseur non plus — ou quand sa tranche n'a pas pu être résolue, cas laissé à un humain plutôt que deviné.
 
 > **Note sur l'ajustement manuel de crédit** : **raison obligatoire** et **libellé** parmi `gift`/`bonus`/`reconciliation`/`correction` — affiché dans l'historique de l'utilisateur sous ce libellé (« Cadeau », « Bonus », « Réconciliation », « Correction »), pas comme un achat. L'utilisateur est notifié **dans la plateforme** (`user_notifications`), pas par e-mail. Le montant est **signé** : la règle « additif uniquement » protégeait un solde recalculé depuis un journal ; sans recalcul possible, une sur-créditation doit pouvoir être corrigée à la baisse, sinon elle est définitive.
 
 **Colonnes de crédits en `numeric(20, 6)`, jamais `float`** — vérifié en base : `100 - 0.15 - 0.4 - 0.3` donne `99.150000` en `numeric` contre `99.14999999999999` en `double precision`. Drizzle renvoie un `numeric` sous forme de chaîne : l'arithmétique se fait en SQL ou via `decimal.js`, jamais dans un `number` JS.
 
-Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même transaction, uniquement quand `usage.credits` est présent — pas de hold. **Cette écriture-là reste réservée au service d'ingestion.** Exception explicite et volontaire : `addCreditAdjustment` écrit `credit_adjustments` et met à jour `balance` directement depuis `admin.remote.ts` côté SvelteKit — ce n'est ni un webhook ni un traitement asynchrone, mais une action admin authentifiée et synchrone, donc sans contradiction avec le principe du §2.
+Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même transaction, uniquement quand la requête a réussi (`status: "completed"` chez le fournisseur) — pas de hold, ce qui reflète leur propre fonctionnement : ils vérifient un minimum avant de démarrer, pas une réservation. **Cette écriture-là reste réservée au service d'ingestion.** Exception explicite et volontaire : `addCreditAdjustment` écrit `credit_adjustments` et met à jour `balance` directement depuis `admin.remote.ts` côté SvelteKit — ce n'est ni un webhook ni un traitement asynchrone, mais une action admin authentifiée et synchrone, donc sans contradiction avec le principe du §2.
 
 **Horodatages** : `timestamptz` sur toutes nos tables. Les quatre tables better-auth restent en `timestamp` sans fuseau — leur fichier est généré et ce choix ne nous appartient pas. Hétérogénéité assumée : du `timestamp` sans fuseau sur des données de facturation est un problème bien pire.
 
@@ -458,16 +482,49 @@ Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même
 | Route | Contenu |
 |---|---|
 | `/` | Accueil |
-| `/pricing` | Forfaits, lien politique de remboursement |
+| `/pricing` | Forfaits, **la grille de tranches**, lien politique de remboursement. Le tableau « coût par million de tokens » (colonnes Input/Output) est à supprimer : il affirme une proportionnalité au token qui n'existe pas |
 | `/refund-policy` | Aucun remboursement possible |
-| `/terms` | CGU/CGV, rédigées sous une juridiction internationale (aucun pays spécifié) |
+| `/terms` | CGU/CGV, rédigées sous une juridiction internationale (aucun pays spécifié). **Deux clauses à corriger**, et ce sont des engagements contractuels, pas de la formulation : « charge your credit balance for what that provider reports » est faux ; et « a change never affects credits you already hold » ne tient pas sous une grille que nous fixons — un reprix change ce qu'achète un crédit déjà payé. Décision : **pas de grand-père**, et les CGV le disent franchement, avec préavis dans la cloche. Figer la grille par achat aurait transformé le solde en pile de lots FIFO et contredit le « solde mutable, pas une somme » du §5 |
 | `/privacy` | Politique de confidentialité + mentions légales (RGPD), même approche de juridiction internationale — inclut explicitement que les prompts/réponses ne servent pas à l'entraînement de modèles, et mentionne les droits de suppression de compte et d'export de données |
 | `/fair-use-policy` | Politique de fair use (pas de liste de contenus interdits — usage raisonnable de la plateforme) |
-| `/faq` | Questions fréquentes, y compris « Mes prompts servent-ils à entraîner des modèles ? Non. » |
+| `/faq` | Questions fréquentes, y compris « Mes prompts servent-ils à entraîner des modèles ? Non. » ⚠️ Cette réponse-là engage **au nom d'un tiers** dont la réponse contient `"store": true` et `prompt_cache_retention: "24h"` — sa politique de rétention et d'entraînement doit être obtenue par écrit avant publication. Et « How is a request priced? » est à réécrire entièrement : elle se vante aujourd'hui de l'absence de la chose qu'on vient de construire |
 | `/models` | Catalogue façon OpenRouter |
-| `/models/[slug]` | Fiche modèle : description longue rendue depuis `model_docs.content_md` (markdown, gabarit prérempli), puis onglets Pricing (note + docs de référence), Uptime, Performance, Integration |
+| `/models/[slug]` | Fiche modèle : description longue rendue depuis `model_docs.content_md` (markdown, gabarit prérempli), puis onglets Pricing (note + docs de référence), Uptime, Performance, Integration. L'onglet Pricing porte aujourd'hui le texte « you are charged what the upstream provider reports », à remplacer par la grille |
 | `/docs/integrations` | Index des outils — priorité MVP : **Codex, Cursor, Zed** en premier, puis les autres |
 | `/docs/integrations/[tool]` | Guide par outil |
+
+> 🛑 **Le passage à la facturation par tranche rend faux du texte déjà écrit et déjà en ligne.**
+> Relevé exhaustivement, parce qu'une seule de ces phrases oubliée contredit la grille depuis une
+> page publique.
+>
+> La phrase *« on facture ce que le fournisseur rapporte, nous ne calculons rien »* existe en
+> **cinq exemplaires** : `(marketing)/pricing/+page.svelte`, `(marketing)/faq/+page.svelte`,
+> `components/models/ModelPricingTab.svelte`, `(marketing)/terms/+page.svelte` et
+> `(app)/usage/+page.svelte`. Les quatre premières la présentent même comme un avantage.
+>
+> Un **tarif au token explicite** : le tableau « cost per million tokens », colonnes Input/Output,
+> dans `(marketing)/pricing/+page.svelte`. Les huit `pricing_note` du seed disent la même chose et
+> doivent être réécrits — le seed utilise `.onConflictDoNothing()`, donc les relancer ne suffira
+> pas sur une base déjà remplie.
+>
+> **L'ancienne règle inscrite dans l'UI** : `components/usage/UsageSummary.svelte` (« arrived
+> without a cost from the provider and were not charged ») et la convention du tiret cadratin de
+> `UsageTable.svelte`. L'absence de coût fournisseur n'est plus un motif de non-débit.
+>
+> **Les forfaits changent de valeur** : `lib/config/packs.ts` porte 6 500 / 18 000 / 33 000 et doit
+> passer à 8 000 / 20 000 / 34 000. Aucun achat réel n'existe encore, donc
+> `credit_purchases.credits_granted` n'a aucun historique à réconcilier : c'est le seul moment où
+> ce changement est gratuit. Le commentaire du fichier interdit par ailleurs de publier un taux par
+> dollar alors que deux pages en affichent un — avec 320 / 333 / 340 la progression est croissante,
+> donc l'afficher devient légitime et c'est l'interdiction qu'il faut retirer.
+>
+> **Fuite à corriger au passage** : `getModel(slug)` dans `models.remote.ts` fait un `db.select()`
+> sans projection et expédie `litellm_model_name`, `is_active`, `reference_docs` et les
+> horodatages à un visiteur anonyme. `listModels()` projette correctement — c'est le modèle à
+> suivre.
+>
+> Enfin, `(marketing)/home.e2e.ts` vérifie des chaînes exactes de l'accueil et cassera avec la
+> réécriture.
 
 ### 7.2 Zone utilisateur
 | Route | Contenu |
@@ -476,7 +533,7 @@ Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même
 | `(app)/dashboard` | Solde, activité, raccourcis |
 | `(app)/credits` | Solde + historique **unifié** (achats DodoPayments et ajustements admin libellés cadeau/bonus/réconciliation) |
 | `(app)/credits/buy` | Achat, rappel politique de remboursement |
-| `(app)/usage` | Usage personnel filtrable |
+| `(app)/usage` | Usage personnel filtrable. Le chapô affirme que les chiffres viennent de la comptabilité du fournisseur — faux. **Report assumé** : la table garde les colonnes Tokens et Crédits côte à côte sans colonne Tranche, alors que leur rapport varie de 1 à 10 au sein d'une même tranche. C'est un motif de ticket support connu et accepté, pas un oubli |
 | `(app)/api-keys` | Gestion des clés |
 | `(app)/settings` | Opt-in e-mails marketing (`marketing_opt_in`), suppression de compte en libre-service (révocation des clés LiteLLM, crédits restants forfaités — pas de remboursement), lien vers le support pour une demande d'export de données |
 | `(app)/support` | Tickets — l'utilisateur écrit, le staff répond depuis `(admin)` |
@@ -499,7 +556,8 @@ La cloche de notifications (ajustements de crédit, confirmations de recharge, a
 | `(admin)/admin/stats` | admin | Stats globales |
 | `(admin)/admin/models` | admin (édition), moderator (lecture) | Liste des modèles, bascule active/inactive (admin) |
 | `(admin)/admin/models/[slug]/edit` | admin | Éditeur de fiche modèle : textarea markdown (prérempli avec `model-doc-template.md` à la création) + prévisualisation en direct |
-| `(admin)/admin/system-messages` | admin | Bannière/popup globale (`system_messages`) — **treizième route, hors de la liste d'origine** : le §5 notait que la table existait sans écran, donc `SystemBanner`/`PromoPopup` affichaient une table que personne ne pouvait remplir. L'écran existe ; rien ne le rend encore côté public, et la page le dit |
+| `(admin)/admin/system-messages` | admin | Bannière/popup globale (`system_messages`) — **treizième route, hors de la liste d'origine** : le §5 notait que la table existait sans écran, donc `SystemBanner`/`PromoPopup` affichaient une table que personne ne pouvait remplir. L'écran existe et le rendu public aussi (`SystemBanner`/`PromoPopup` dans le layout racine), ce que la page annonce avant chaque activation plutôt qu'après |
+| `(admin)/admin/billing` | admin | **Quatorzième route.** Évaluateur de rentabilité : saisie du taux cauri/$ et de la grille de coûts fournisseur, marge visée (défaut **45 %**, pas davantage — la politique est celle des tarifs bas), grille de vente recommandée puis éditable ligne par ligne avec recalcul à chaque frappe. Affiche par tranche le coût retenu, le seuil de rentabilité, la marge sur chacun des trois forfaits et les **cauris par crédit** ; globalement la marge la plus fine, la réserve de cauris à tenir pour les crédits en circulation et le montant retirable en sécurité. **Appliquer** écrit une nouvelle version de `billing_pricing` après confirmation nommant la conséquence. Admin strictement — un modérateur n'approche jamais le taux d'achat |
 | `(admin)/admin/settings/security` | admin **et modérateur** | Mot de passe (`changePassword`, sessions tierces révoquées) et TOTP. Ouvert aux deux rôles parce que la 2FA est obligatoire pour les deux et que la garde du layout y redirige. La réinitialisation du mot de passe d'un *autre* membre du staff (`admin.setUserPassword`, §6.2) n'est pas faite : elle demande un écran de liste du staff et la statement `user: ['set-password']`, et accorder la statement sans l'écran élargirait la surface d'auth pour rien |
 
 ### 7.4 Endpoints HTTP classiques
@@ -522,11 +580,129 @@ La cloche de notifications (ajustements de crédit, confirmations de recharge, a
 
 ## 8. Intégrations externes — détail
 
-### 8.1 LiteLLM (admin API)
-Inchangé (`createKey`, `revokeKey`, `updateKeyBudget`, `getKeyInfo`, `listModels`).
+### 8.1 LiteLLM (admin API, surfaces et hooks)
+
+Admin API inchangée (`createKey`, `revokeKey`, `updateKeyBudget`, `getKeyInfo`, `listModels`).
+
+**Trois surfaces exposées**, parce que les outils visés ne parlent pas la même : `/v1/responses`
+(Codex, nativement), `/v1/chat/completions` (Cursor, Zed, Continue, Cline) et `/v1/messages` pour
+les clients Claude natifs. LiteLLM traduit entre elles ; ne servir que Responses réduirait le §7.1
+à un seul de ses trois guides prioritaires.
+
+> ⚠️ **Question ouverte chez le fournisseur** : les cinq familles passent-elles toutes par
+> `/v1/responses`, ou servent-ils des endpoints distincts par famille ? Le seul payload observé
+> est une réponse Responses pour un modèle gpt. Tant que ce n'est pas vérifié, la traduction que
+> LiteLLM devra faire n'est pas connue, et le nombre de surfaces réellement servables non plus.
+
+> ⚠️ **Le guide Codex du §7.1 n'a pas de clé `wire_api`**, et Codex bascule par défaut sur
+> `responses` pour un fournisseur personnalisé. C'est le premier guide de la liste et le plus
+> susceptible d'être déjà cassé — à vérifier contre un proxy réel avant publication.
+
+**Mapping de noms** : `model_name` (vu du client) et `litellm_params.model` (envoyé au
+fournisseur) sont deux champs distincts dans LiteLLM, et `models.litellm_model_name` (§5) est notre
+côté du raccord. Décision : **slug = code = nom amont**, `gpt-5.6-luna` partout, affiché
+« GPT 5.6 Luna ». L'identité du fournisseur n'est pas un secret — ces modèles sont servis par
+beaucoup de revendeurs — mais le taux cauri/$ et la grille de coûts le restent (§8.1bis).
+
+**Deux hooks Python dans le proxy**, seul code non-TypeScript de la plateforme :
+
+- `async_pre_call_hook` — lit le solde avant de router et refuse si rien ne peut être couvert. Le
+  fournisseur ne fait qu'un contrôle de minimum, pas de réservation, donc sans ce hook un compte
+  presque vide peut déclencher une requête Massive et passer négatif.
+- callback de succès — transmet `{request_id, model, input_tokens, output_tokens, tool_usage,
+  latency, status}` au service d'ingestion, qui applique la tranche. **Depuis le payload brut**,
+  pas depuis l'objet normalisé, pour la raison mesurée au §8.1bis.
 
 ### 8.1bis Calcul du coût en crédits à chaque requête
-Inchangé — lecture de `usage.credits` uniquement, pas de calcul maison, pas de débit si absent.
+
+**Le coût d'une requête est une fonction en escalier de son nombre total de tokens.** Rien n'est
+lu dans la réponse du fournisseur : le montant se calcule.
+
+#### Ce que le fournisseur facture
+
+| Tranche | Total de tokens | Coût |
+|---|---|---|
+| Express | ≤ 10 000 | 2,7 cauris |
+| Étendu | 10 000 – 100 000 | 13 cauris |
+| Massive | > 100 000 | 100 cauris |
+
+Taux d'achat : **1 $ = 500 cauris**. 🔒 **Ce taux et cette grille de coûts sont les valeurs les
+plus confidentielles de la base.** Elles vivent dans `billing_pricing` (§5), et seul
+`admin-billing.remote.ts` les lit, derrière `requireAdminActor()` — jamais un modérateur, jamais
+une query publique.
+
+Le fournisseur ne facture que les **requêtes réussies**, et vérifie seulement qu'au moins 1 cauri
+est disponible avant de démarrer — un minimum, pas une réservation. Conséquence directe : un
+compte presque vide peut déclencher une requête Massive. Le garde-fou est un `async_pre_call_hook`
+LiteLLM qui lit le solde avant de router (§8.1).
+
+#### Ce que nous facturons
+
+| Tranche | Prix | Marge 25 $ / 60 $ / 100 $ |
+|---|---|---|
+| ≤ 10 000 | **3,5 crédits** | 50,6 % / 48,6 % / 47,5 % |
+| 10 000 – 100 000 | **16 crédits** | 48,0 % / 45,8 % / **44,8 %** |
+| > 100 000 | **125 crédits** | 48,8 % / 46,7 % / 45,6 % |
+
+**La grille calque les tranches du fournisseur.** Règle dure : une tranche de vente ne doit
+**jamais** dépasser une borne fournisseur, sinon un prix unique couvre deux coûts différents et
+c'est le plus cher qui décide de la rentabilité. Subdiviser en dessous est permis mais n'est pas
+fait : subdiviser est un dispositif de capture de marge — la moitié basse devient à peine moins
+chère, la moitié haute nettement plus — et la politique est celle des tarifs bas.
+
+Trésorerie : le pire rapport est **0,8125 cauri par crédit** (tranche intermédiaire), donc un
+forfait 100 $ engage au pire 27 625 cauris (55,25 $) et laisse **44,75 $ retirables**. La tranche
+la plus fine en marge est toujours celle qui fixe la réserve, quelle que soit sa place dans la
+grille — ici c'est celle du milieu, ni la moins chère ni la plus chère.
+
+#### L'assiette
+
+```
+tokens facturables = input_tokens + output_tokens + Σ tool_usage[*].total_tokens
+```
+
+Trois faits, tous porteurs :
+
+1. La tranche se choisit sur **entrée + sortie**, règle publiée par le fournisseur.
+2. **Les tokens d'outils comptent**, et ils arrivent dans un bloc `tool_usage` **hors** de `usage`.
+   Lire `usage.total_tokens` seul sous-facture toute requête ayant utilisé un outil.
+3. Un écart entre le `total_tokens` annoncé par le fournisseur et `input + output` est une
+   **alerte**, pas un arrondi : il signifie qu'ils comptent quelque chose que nous ne voyons pas.
+
+> 🛑 **LiteLLM masque ce troisième point**, vérifié dans son code et non supposé.
+> `_transform_response_api_usage_to_chat_usage` (`litellm/responses/utils.py`) construit
+> `Usage(prompt_tokens=…, completion_tokens=…, total_tokens=prompt_tokens + completion_tokens, …)`
+> : il **recalcule** le total et **jette celui du fournisseur**. En aval de LiteLLM la divergence
+> est donc invisible. L'assiette doit être calculée depuis le payload brut, pas depuis l'objet
+> normalisé.
+>
+> Deux autres mesures du même code, utiles à connaître : l'agrégation streaming
+> (`calculate_total_usage` dans `streaming_handler.py`, `calculate_usage` dans
+> `streaming_chunk_builder_utils.py`) reconstruit `Usage` depuis une **liste blanche** et ne
+> reporte qu'un seul champ hors-liste, `cost` — tout champ `usage` non standard y disparaît. Le
+> chemin Responses, lui, reporte les extras par **liste noire** (`model_extra`), donc les préserve.
+> Rien de tout cela ne nous bloque puisque nous ne dépendons d'aucun champ de coût, mais la
+> différence de comportement entre les deux chemins est exactement le genre de détail qui aurait
+> fait perdre la facturation si nous en avions dépendu.
+
+#### Quand débiter
+
+Débit **uniquement** sur une requête réussie (`status: "completed"`), dans la même transaction que
+l'insertion de `usage_events`, sans hold. `cost_credits` reste `NULL` quand la requête a échoué, ou
+quand sa tranche n'a pas pu être résolue — un cas laissé à un humain plutôt que deviné.
+`usage_events.pricing_id` enregistre la version de grille qui a produit le montant, sans quoi un
+débit devient inexplicable dès le premier reprix.
+
+#### Questions ouvertes chez le fournisseur
+
+Non résolues, et elles portent sur des chiffres :
+
+1. **La borne des 10 000** — « au maximum 10 000 » (Express) et « between 10,000 and 100,000 »
+   (Étendu) la revendiquent toutes les deux. L'écart vaut 4,8× sur la requête qui s'y trouve.
+   Lecture retenue en attendant : borne **haute incluse**, donc 10 000 tokens est Express.
+2. **`status: "incomplete"`** — facturé ou non ? Fréquent quand un outil plafonne
+   `max_output_tokens`.
+3. **`web_search.num_requests`** — ce n'est pas un compte de tokens ; facturé à part ?
 
 ### 8.1ter Health-check des modèles (sans coût)
 Le cron Inngest de santé (§8.4) lit l'endpoint `/health` de LiteLLM et écrit dans `model_health_checks` (`is_available`, `latency_ms`).
@@ -547,7 +723,7 @@ Inchangé.
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
 - `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `health-check-models` (cron), `archive-prompt-log`.
 - Webhook DodoPayments, intégration LiteLLM (usage), health-checks via `/health`.
-- Seul service à écrire `usage_events`, `credit_purchases`, `model_health_checks`, et à décrémenter `user_billing.balance` sur usage. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
+- Seul service à écrire `usage_events`, `credit_purchases`, `model_health_checks`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
 
 ### 8.5 Stockage objet (R2) — uploads support
 
@@ -632,7 +808,7 @@ Inchangé dans le principe (query/command/form uniquement, pas de `load()` hors 
 
 ## 10. Tests
 
-- **Unitaires** : inchangé + rendu markdown (`render-model-doc.ts`, vérifier l'absence d'exécution de code embarqué), calcul du seuil de solde bas, contrainte "ajustement additif uniquement".
+- **Unitaires** : inchangé + rendu markdown (`render-model-doc.ts`, vérifier l'absence d'exécution de code embarqué), calcul du seuil de solde bas, contrainte "ajustement additif uniquement", et **`lib/pricing.ts`**. Ce dernier est le seul module dont une erreur se paie directement en argent : tester les **bornes exactes** (9 999 / 10 000 / 10 001, puis 100 000 / 100 001), une requête portant des `tool_usage` non nuls, la détection de divergence entre `total_tokens` annoncé et `input + output`, et le refus d'une grille dont une tranche dépasserait une borne fournisseur.
 - **Composants** : + `NotificationBell`, `ModelDocEditor` (édition + preview), `CreditAdjustmentForm` (raison obligatoire).
 - **Intégration** : + notification Telegram et e-mail Resend mockés (`msw`), garde d'accès `moderator` (accès `support`/`models` en lecture, refus sur `users`/`payments`/`stats`/`settings`).
 - **E2E** :
@@ -716,6 +892,7 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 >
 > ⚠️ **`node build` ne lit pas `.env`** — c'est Vite qui le faisait en développement. Toutes les variables du §11 doivent être fournies par l'unité systemd ou le conteneur. Une absence n'est pas silencieuse (les schémas Zod du §11 arrêtent le démarrage), mais elle arrête le service, pas une requête.
 
+- **Configuration LiteLLM** : exposer les trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclarer chaque modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), charger les deux hooks Python (`async_pre_call_hook` de solde, callback de succès vers l'ingestion), et activer `general_settings.background_health_checks: true` avec `health_check_interval: 300` pour que `/health` serve un résultat en cache au lieu de facturer un appel réel par modèle et par sonde (§8.1ter).
 - **Infrastructure** : VPS auto-géré (pas de plateforme managée). Recommandation : orchestrer les services (SvelteKit, service d'ingestion, Postgres, LiteLLM) via `docker-compose`, avec un reverse proxy gérant le TLS automatique (Caddy est un bon choix pour sa simplicité de configuration) devant `api.teggrouter.com` et le domaine principal.
 - Une seule instance SvelteKit — les migrations tournent dans le hook `init` de `hooks.server.ts` (une fois au démarrage, pas par requête), via **`runMigrations()` exporté par `@teggrouter/db`**. La fonction vit dans le paquet et non dans l'app : `packages/db` garde son propre `node_modules`, donc un `migrate()` importé depuis `apps/web` est une *autre classe* et TypeScript le refuse à juste titre.
 - **Image Docker** : les fichiers de migration sont lus sur disque au runtime et ne sont pas embarqués par `vite build`. L'image doit copier `packages/db/migrations` en plus de la sortie de build.
@@ -736,7 +913,7 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 | **J2 — Pages publiques & légal** | Accueil, pricing, politique de remboursement, CGU/CGV, confidentialité, fair use, FAQ, index des docs d'intégration | Le site public est consultable, le cadre légal et l'engagement "pas d'entraînement sur vos données" sont visibles |
 | **J3 — Catalogue de modèles & clés API** | `models.remote.ts`, `api-keys.remote.ts`, LiteLLM admin, catalogue public avec fiches rendues en markdown (mdsvex) et gabarit de rédaction | Un utilisateur peut créer/révoquer une clé ; un visiteur peut parcourir le catalogue avec de vraies fiches modèle |
 | **J4 — Crédits (sans paiement réel)** | `user_billing`, `credit_adjustments`, `credits.remote.ts` | UI de crédits fonctionnelle sans dépendre du paiement |
-| **J5 — Paiement réel** | `checkout.remote.ts` + `@dodopayments/sveltekit`, webhook + créditation côté ingestion | Achat réel (test_mode) de bout en bout — facturation à l'usage bloquée tant que `usage.credits` n'existe pas |
+| **J5 — Paiement réel** | `checkout.remote.ts` + `@dodopayments/sveltekit`, webhook + créditation côté ingestion | Achat réel (test_mode) de bout en bout. **Plus rien ne bloque la facturation à l'usage** : elle ne dépend plus d'un champ fournisseur mais d'une grille locale (§8.1bis), donc elle est livrable dès J6 |
 | **J6 — Usage, Uptime & Performance** | Ingestion LiteLLM, health-check via `GET /health` (sans coût), `usage.remote.ts` | Usage réel visible, uptime/performance fiables et sans impact sur les coûts |
 | **J7 — Support utilisateur** | `support.remote.ts`, `uploads.remote.ts` côté `(app)` | L'utilisateur peut ouvrir un ticket et échanger, y compris pièces jointes |
 | **J8 — Docs d'intégration par outil** | Priorité **Codex, Cursor, Zed**, puis les autres outils | Guides complets pour les trois outils prioritaires |
@@ -782,11 +959,30 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 ## Étape 5 — Paiement (checkout)
 Inchangé.
 
+## Étape 5bis — Socle de facturation
+
+**Préalable à l'Étape 6 : sans lui le service d'ingestion ne peut facturer strictement rien.**
+
+1. Table `billing_pricing` + colonne `usage_events.pricing_id` (§5), migration drizzle-kit.
+2. `lib/pricing.ts` : `tierFor`, `creditsFor`, `billableTokens`, `evaluate`, `recommendSaleTiers`
+   — pur, sans accès base, testé unitairement. Les bornes de tranche et l'assiette sont les deux
+   endroits où une erreur se paie en argent réel, donc ils se testent, y compris sur les bornes
+   exactes (10 000 et 100 000) et sur une requête portant des tokens d'outils.
+3. Grille initiale chargée en base, forfaits mis à jour dans `lib/config/packs.ts`.
+4. `admin-billing.remote.ts` + la route `(admin)/admin/billing` (§7.3). L'écran peut venir après
+   les points 1-3 : il sert à décider d'une grille, pas à en avoir une.
+
+> Le service d'ingestion et l'écran admin partagent `lib/pricing.ts`. Tant que `apps/ingestion`
+> n'a pas de moyen d'importer depuis `apps/web`, il faudra trancher : déplacer le module dans
+> `packages/db` (qui n'est plus alors uniquement un schéma), créer un quatrième paquet partagé, ou
+> dupliquer en assumant. **Ne pas dupliquer en silence** — deux grilles qui divergent produisent
+> une facturation que l'écran admin déclare juste.
+
 ## Étape 6 — Service d'ingestion (ElysiaJS + Bun), socle
 1. Init Elysia + Bun, `evlog/elysia`.
 2. `serve()` Inngest : `sync-usage-events`, `send-purchase-confirmation`.
 3. Webhook DodoPayments, traitement `onPaymentSucceeded`/`onPaymentFailed`.
-4. Lecture de `usage.credits` (§8.1bis), débit conditionnel.
+4. **Calcul de la tranche et débit** (§8.1bis) : assiette `input + output + Σ tool_usage`, lue depuis le payload brut et non depuis l'objet normalisé par LiteLLM ; débit sur `status: "completed"` seulement ; `pricing_id` renseigné ; alerte si le `total_tokens` du fournisseur diverge de `input + output`.
 5. Cron `health-check-models` **toutes les 5 minutes** via `GET /health` LiteLLM (pas de coût réel) → `model_health_checks`.
 
 ## Étape 7 — Usage, Uptime & Performance
