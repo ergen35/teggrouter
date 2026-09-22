@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { API_BASE_URL } from '$app/env/public';
 	import { integrations } from '#lib/config/integrations';
 
 	const priority = integrations.filter((i) => i.priority);
@@ -31,7 +32,7 @@
 
 	<p class="other">
 		Using something else? The two things you need are the base URL
-		<code>https://api.teggrouter.com/v1</code> and a key from
+		<code>{API_BASE_URL}</code> and a key from
 		<a href="/api-keys">your API keys</a>.
 	</p>
 </div>

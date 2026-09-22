@@ -16,7 +16,9 @@ export type Integration = {
 	verify: Step;
 };
 
-const BASE_URL = 'https://api.teggrouter.com/v1';
+import { API_BASE_URL } from '$app/env/public';
+
+const BASE_URL = API_BASE_URL;
 
 export const integrations: Integration[] = [
 	{

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { API_BASE_URL } from '$app/env/public';
+
 	type Props = { slug: string; notes: string | null };
 
 	let { slug, notes }: Props = $props();
@@ -9,7 +11,7 @@
 <dl>
 	<div>
 		<dt>Base URL</dt>
-		<dd><code>https://api.teggrouter.com/v1</code></dd>
+		<dd><code>{API_BASE_URL}</code></dd>
 	</div>
 	<div>
 		<dt>Model</dt>

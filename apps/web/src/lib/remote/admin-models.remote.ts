@@ -1,5 +1,6 @@
 import { error } from '@sveltejs/kit';
 import { command, form, query } from '$app/server';
+import { API_BASE_URL } from '$app/env/public';
 import { z } from 'zod';
 // Operators come from the package, not from `drizzle-orm`: two copies exist and their types
 // do not accept each other's columns.
@@ -101,7 +102,7 @@ function modelDocTemplate(model: { displayName: string; slug: string }): string 
 _Replace this line: one or two sentences on what ${model.displayName} is for, and when to reach
 for it rather than for something else._
 
-Point your editor at \`https://api.teggrouter.com/v1\` and set the model to \`${model.slug}\`.
+Point your editor at \`${API_BASE_URL}\` and set the model to \`${model.slug}\`.
 
 ## Recommended parameters
 

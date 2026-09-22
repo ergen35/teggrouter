@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { API_BASE_URL } from '$app/env/public';
 	import Button from '#lib/components/ui/Button.svelte';
 </script>
 
@@ -24,7 +25,7 @@
 		</li>
 		<li>
 			<p>
-				Point your editor at <code>https://api.teggrouter.com/v1</code> and paste the key.
+				Point your editor at <code>{API_BASE_URL}</code> and paste the key.
 			</p>
 			<Button href="/docs/integrations">Integration guides</Button>
 		</li>

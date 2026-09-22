@@ -68,5 +68,16 @@ export const variables = defineEnvVars({
 		description:
 			'Where the local storage driver keeps uploaded files. Development only; defaults to `.storage` inside the app directory.',
 		schema: z.string().min(1).optional()
+	},
+	ADMIN_TOTP_ISSUER: {
+		description:
+			'Label shown beside a staff entry in an authenticator app. Defaulted rather than required: staff enrol on staging and on production, and two entries both reading `teggrouter` invite typing the wrong code with no way to tell them apart.',
+		schema: z.string().min(1).default('teggrouter')
+	},
+	API_BASE_URL: {
+		description:
+			'The inference endpoint users point their editor at. Public: it is printed in the integration guides, on the model pages and on /api-keys. Defaulted so an existing environment keeps working without it.',
+		public: true,
+		schema: z.string().url().default('https://api.teggrouter.com/v1')
 	}
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { API_BASE_URL } from '$app/env/public';
 	import ApiKeyTable from '#lib/components/api-keys/ApiKeyTable.svelte';
 	import RevealedKey from '#lib/components/api-keys/RevealedKey.svelte';
 	import Button from '#lib/components/ui/Button.svelte';
@@ -23,8 +24,8 @@
 <h1>API keys</h1>
 
 <p class="lede">
-	A key authenticates your requests to <code>https://api.teggrouter.com/v1</code> and spends credits from
-	this account. Give each editor or machine its own, so losing one means revoking one.
+	A key authenticates your requests to <code>{API_BASE_URL}</code> and spends credits from this account.
+	Give each editor or machine its own, so losing one means revoking one.
 </p>
 
 {#if data.driver === 'local'}

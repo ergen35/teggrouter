@@ -1,4 +1,5 @@
 import {
+	ADMIN_TOTP_ISSUER,
 	ORIGIN,
 	BETTER_AUTH_SECRET,
 	GOOGLE_CLIENT_ID,
@@ -421,7 +422,7 @@ export const auth = betterAuth({
 		adminPlugin({ ac, roles, defaultRole: 'user', adminRoles: ['admin'] }),
 		// Mandatory for both staff roles (§6.2). Enforcing enrolment is a guard in
 		// (admin)/+layout.server.ts, not something the plugin does on its own.
-		twoFactor({ issuer: 'teggrouter' }),
+		twoFactor({ issuer: ADMIN_TOTP_ISSUER }),
 		sveltekitCookies(getRequestEvent) // make sure this is the last plugin in the array
 	]
 });
