@@ -6,7 +6,7 @@ non-TypeScript code on the platform.
 
 ## What's already settled (verified against the pinned image, not assumed)
 
-Read directly out of `ghcr.io/berriai/litellm:v1.101.0`'s own source and confirmed against a
+Read directly out of `ghcr.io/berriai/litellm:v1.102.0`'s own source and confirmed against a
 running container — these are no longer open questions:
 
 - **Q3 — key format.** `POST /key/generate` accepts a caller-supplied `key` and returns it

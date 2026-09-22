@@ -1,7 +1,7 @@
 """The two hooks §8.1 promises: a balance check before routing, and a usage report after.
 
 Everything here was checked against the pinned image's own source
-(``ghcr.io/berriai/litellm:v1.101.0``, extracted and read, not assumed) for the handful of
+(``ghcr.io/berriai/litellm:v1.102.0``, extracted and read, not assumed) for the handful of
 things that would otherwise be guesses with money attached:
 
 - ``async_pre_call_hook`` may return ``Exception | str | dict | None``.

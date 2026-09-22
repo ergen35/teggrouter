@@ -6,7 +6,14 @@
 # /app/.venv with `/app/.venv/bin` first on PATH, Python 3.13, entrypoint `exec litellm "$@"`,
 # and psycopg (no pool) present as LiteLLM's own transitive dependency — but no asyncpg, no
 # pip, no uv. Nothing here reaches the network at runtime to fetch a dependency.
-FROM ghcr.io/berriai/litellm:v1.101.0@sha256:266180fbdfc833c0e16a8c546e1cc814e5854eefd6523afc133416388efdf3ff
+#
+# v1.102.0 has a published image and a real git tag but, at the time of this pin, no GitHub
+# Release write-up — BerriAI's dev/rc tags routinely precede the final release notes by a few
+# days. Confirmed before pinning: 1,488 commits ahead of v1.101.0, and everything
+# custom_callbacks.py depends on (the three call_type strings, the async_pre_call_hook
+# exception contract, StandardLoggingPayload's fields, and original_response staying outside
+# redact_messages.py) re-verified unchanged against this image's own extracted source.
+FROM ghcr.io/berriai/litellm:v1.102.0@sha256:32cfd7a427f6470033b4dcc9e75dfbea2aa32dbc298b0b511a40e962ce818362
 
 # uv itself pinned to tag AND digest too — `--mount=from=` only needs the static binary at
 # /uv, so this never becomes a layer in the final image. asyncpg over the transitive psycopg:

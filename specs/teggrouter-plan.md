@@ -656,7 +656,7 @@ de l'inférence dans ce cas revient à la donner sans pouvoir la débiter.
 d'appeler l'API — plusieurs supposent une clé OpenAI — et `tgr_` marque l'origine dans un log ou un
 gestionnaire de mots de passe. ⚠️ `lib/config/integrations.ts` annonce `tgr_your_key_here` à deux
 endroits : faux dans les deux cas, à corriger à l'Étape 5ter. **Vérifié contre l'image
-`ghcr.io/berriai/litellm:v1.101.0`** (§12) : `/key/generate` accepte un paramètre `key` frappé par
+`ghcr.io/berriai/litellm:v1.102.0`** (§12) : `/key/generate` accepte un paramètre `key` frappé par
 l'appelant et le renvoie tel quel — une clé `sk-tgr_<hex>` testée en local est repartie identique,
 sans drapeau à poser. `server/litellm/index.ts` (Étape 5ter) mintera donc le secret lui-même, comme
 il mint déjà l'alias `tr_<uuid>` (`litellm_key_id`).
@@ -995,9 +995,15 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 > ⚠️ **`node build` ne lit pas `.env`** — c'est Vite qui le faisait en développement. Toutes les variables du §11 doivent être fournies par l'unité systemd ou le conteneur. Une absence n'est pas silencieuse (les schémas Zod du §11 arrêtent le démarrage), mais elle arrête le service, pas une requête.
 
 - **Configuration LiteLLM** : image officielle **à version et digest épinglés** —
-  `ghcr.io/berriai/litellm:v1.101.0@sha256:266180fbdfc833c0e16a8c546e1cc814e5854eefd6523afc133416388efdf3ff`
+  `ghcr.io/berriai/litellm:v1.102.0@sha256:32cfd7a427f6470033b4dcc9e75dfbea2aa32dbc298b0b511a40e962ce818362`
   (résolu et construit avec succès pendant l'Étape 5bis ; `docker manifest inspect` en
-  produit un nouveau si la version bouge). ⚠️ **Le tag `main-vX.Y.Z` du format historique
+  produit un nouveau si la version bouge). ⚠️ Au moment de ce pin, l'image et le tag git
+  `v1.102.0` existaient sans note de release GitHub associée — les tags rc/dev de BerriAI
+  précèdent régulièrement la publication finale de quelques jours. 1 488 commits d'écart avec
+  `v1.101.0`, et tout ce dont dépendent les hooks (les trois `call_type`, le contrat
+  d'exception d'`async_pre_call_hook`, les champs de `StandardLoggingPayload`,
+  `original_response` toujours hors de `redact_messages.py`) re-vérifié inchangé contre cette
+  image avant le pin — et rejoué en direct (`curl`) après. ⚠️ **Le tag `main-vX.Y.Z` du format historique
   n'existe plus sur ghcr.io** — seule la forme `vX.Y.Z` d'une release est publiée. Le
   `Dockerfile` (`litellm-proxy/Dockerfile`) ajoute `asyncpg` via une image `uv` elle-même
   épinglée tag+digest, montée uniquement pour son binaire (`--mount=from=…,source=/uv`, donc
