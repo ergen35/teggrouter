@@ -22,6 +22,12 @@ export type PurchaseResult = { applied: boolean; purchaseId: string | null };
  * Idempotent by construction. The unique constraint on `dodo_payment_id` decides; a second
  * delivery of the same payment returns `applied: false` and changes nothing. Webhooks are
  * delivered at-least-once, so this is the normal case, not the exceptional one.
+ *
+ * The one row it *does* overwrite is a `failed` one for the same payment. DodoPayments
+ * documents out-of-order delivery, so a decline followed by a retry that succeeds can arrive
+ * the wrong way round; without this the unique column would hold a `failed` row forever and
+ * the customer would have paid for nothing. `status = 'failed'` in the WHERE clause is what
+ * keeps it from touching an already-succeeded purchase.
  */
 export async function applySuccessfulPurchase(
 	database: Database,
@@ -38,7 +44,17 @@ export async function applySuccessfulPurchase(
 				status: 'succeeded',
 				completedAt: new Date()
 			})
-			.onConflictDoNothing({ target: creditPurchases.dodoPaymentId })
+			.onConflictDoUpdate({
+				target: creditPurchases.dodoPaymentId,
+				set: {
+					userId: input.userId,
+					amountCents: input.amountCents,
+					creditsGranted: input.credits,
+					status: 'succeeded',
+					completedAt: new Date()
+				},
+				setWhere: eq(creditPurchases.status, 'failed')
+			})
 			.returning({ id: creditPurchases.id });
 
 		if (inserted.length === 0) return { applied: false, purchaseId: null };

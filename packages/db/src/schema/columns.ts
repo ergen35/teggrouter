@@ -1,4 +1,5 @@
-import { numeric, timestamp } from 'drizzle-orm/pg-core';
+import { sql, type SQL } from 'drizzle-orm';
+import { numeric, timestamp, type AnyPgColumn } from 'drizzle-orm/pg-core';
 
 /**
  * A credit amount. One credit is stored as one credit — `6500.000000`, not a scaled
@@ -19,3 +20,20 @@ export const credits = (name: string) => numeric(name, { precision: 20, scale: 6
  * is a worse problem than a database with two styles.
  */
 export const tstz = (name: string) => timestamp(name, { withTimezone: true });
+
+/**
+ * `column in ('a', 'b')`, as a CHECK constraint built from one of the `as const` tuples in
+ * `@teggrouter/shared`.
+ *
+ * This is why there is not a single Postgres enum in the schema. An enum is a schema object:
+ * adding a value is a migration, removing one is a rewrite, and the list of values ends up
+ * written twice — once in the database, once in the TypeScript that has to narrow against
+ * it — where the two quietly drift. Here the tuple is the only source; the constraint is
+ * generated from it, and a value added to the tuple shows up as a migration on the next
+ * `db:generate`.
+ *
+ * `sql.raw` is safe here and nowhere else: the values are our own compile-time constants,
+ * never anything that came in over a request.
+ */
+export const oneOf = (column: AnyPgColumn, values: readonly string[]): SQL =>
+	sql`${column} in (${sql.raw(values.map((value) => `'${value}'`).join(', '))})`;

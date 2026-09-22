@@ -21,6 +21,32 @@ are listed in both `peerDependencies` and `devDependencies`): bare imports insid
 `packages/db/src` resolve from this directory, not from the consumer's `node_modules`
 (oven-sh/bun#40628). Run `bun install` here first.
 
+### The link to `@teggrouter/shared` is relative, not a `file:` dependency
+
+`packages/db` needs the pricing function and the shared constants from `@teggrouter/shared`,
+and does **not** declare `"@teggrouter/shared": "file:../shared"` in `package.json` — a plain
+relative import in `src/shared.ts` re-exports it instead. Measured, not a style choice:
+
+`packages/db` and `packages/shared` install and type-check fine on their own with the
+`file:` link in place. The break shows up only in the three-package chain, when a consumer
+(`apps/web`) runs `bun install` and Bun tries to resolve the nested link. The two path
+strings that reach the identical directory differ by nesting depth —
+`"file:../../packages/shared"` from `apps/web`, `"file:../shared"` from `packages/db` — and
+Bun fails on the second one:
+
+```
+error: Could not find package.json for "file:../../packages/shared" dependency "@teggrouter/shared"
+error: @teggrouter/shared@file:../shared failed to resolve
+```
+
+The relative import in `src/shared.ts` sidesteps package resolution entirely, so `bun
+install` never sees it. It still resolves `zod` and `decimal.js` correctly from inside
+`packages/shared/src/*`, because Node/Bun module resolution walks up directories from the
+file being imported, not from the file doing the importing — `packages/shared/node_modules`
+is found regardless of who reaches the file. Every import of `@teggrouter/shared` inside this
+package goes through `src/shared.ts`, so the workaround and its explanation live in one
+place rather than being repeated at every call site.
+
 ## Migrations
 
 This package has its own `.env` holding only `DATABASE_URL` (see `.env.example`); `bun run`

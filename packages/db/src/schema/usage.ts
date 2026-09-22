@@ -1,7 +1,9 @@
-import { relations, sql } from 'drizzle-orm';
+import { relations } from 'drizzle-orm';
 import { bigserial, check, index, integer, pgTable, text, uuid } from 'drizzle-orm/pg-core';
+import { USAGE_STATUSES } from '../shared';
 import { user } from '../auth.schema';
-import { credits, tstz } from './columns';
+import { billingPricing } from './billing';
+import { credits, oneOf, tstz } from './columns';
 
 /**
  * A LiteLLM virtual key belonging to a user.
@@ -32,11 +34,16 @@ export const litellmKeys = pgTable(
  * One row per inference request, written only by the ingestion service.
  *
  * `request_id` is unique because Inngest retries functions — without the constraint a
- * replay of `sync-usage-events` debits the account a second time. It is also the key to
- * the raw prompt/response archive in R2 (§8.7); no prompt content is stored here.
+ * replay of `sync-usage-events` debits the account a second time. **No prompt or response
+ * content is stored here, or anywhere**: the platform keeps counters, never conversations.
  *
- * `cost_credits` stays NULL while the provider omits `usage.credits`, and a NULL cost
- * means the request was never debited (§8.1bis).
+ * `cost_credits` is NULL in exactly two cases (§8.1bis): the request failed or timed out, so
+ * the provider did not bill it either; or its tier could not be resolved, which is left to a
+ * human rather than guessed. A NULL cost always means nothing was debited.
+ *
+ * `total_tokens` holds the **billable basis** — input + output + tool tokens, the figure the
+ * tier was chosen on — not whatever total the provider announced. Their number is compared
+ * against ours and a disagreement raises an alert; it never sets a price.
  *
  * `bigserial` rather than a uuid: this is the highest-volume table and monotonic keys
  * keep insertions at the end of the index instead of scattering them.
@@ -58,12 +65,18 @@ export const usageEvents = pgTable(
 		ttftMs: integer('ttft_ms'),
 		status: text('status').notNull(),
 		requestId: text('request_id').notNull().unique(),
+		/**
+		 * Which version of the grid produced `cost_credits`. Without it a debit stops being
+		 * explainable at the first repricing — the row says 16 credits, the grid in force says
+		 * 18, and nothing recalls that both were right when they were written.
+		 */
+		pricingId: uuid('pricing_id').references(() => billingPricing.id, { onDelete: 'set null' }),
 		createdAt: tstz('created_at').defaultNow().notNull()
 	},
 	(t) => [
 		index('usage_events_user_created_idx').on(t.userId, t.createdAt.desc()),
 		index('usage_events_model_created_idx').on(t.model, t.createdAt.desc()),
-		check('usage_events_status_check', sql`${t.status} in ('success', 'error', 'timeout')`)
+		check('usage_events_status_check', oneOf(t.status, USAGE_STATUSES))
 	]
 );
 
@@ -77,5 +90,9 @@ export const usageEventsRelations = relations(usageEvents, ({ one }) => ({
 	litellmKey: one(litellmKeys, {
 		fields: [usageEvents.litellmKeyId],
 		references: [litellmKeys.id]
+	}),
+	pricing: one(billingPricing, {
+		fields: [usageEvents.pricingId],
+		references: [billingPricing.id]
 	})
 }));

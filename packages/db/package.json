@@ -13,6 +13,7 @@
 	},
 	"scripts": {
 		"check": "tsc --noEmit",
+		"test": "bun test",
 		"db:push": "drizzle-kit push",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
@@ -20,12 +21,16 @@
 		"db:seed": "bun run src/seed.ts",
 		"db:seed:reset": "bun run src/seed-reset.ts"
 	},
+	"dependencies": {
+		"decimal.js": "^10.6.0"
+	},
 	"peerDependencies": {
 		"drizzle-orm": "^0.45.2",
 		"postgres": "^3.4.9"
 	},
 	"devDependencies": {
 		"@types/node": "^24",
+		"bun-types": "latest",
 		"drizzle-kit": "^0.31.10",
 		"drizzle-orm": "^0.45.2",
 		"postgres": "^3.4.9",

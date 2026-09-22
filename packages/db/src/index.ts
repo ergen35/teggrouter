@@ -22,6 +22,7 @@ export * as schema from './schema';
  */
 export * from 'drizzle-orm';
 export * from './credits';
+export * from './billing';
 
 /**
  * Creates a Drizzle client bound to `url`.

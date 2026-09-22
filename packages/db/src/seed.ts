@@ -6,11 +6,14 @@
  * of it should ever reach a production database — `db:seed` refuses unless the connection
  * looks local, and prints what it wrote.
  */
-import { eq, sql } from 'drizzle-orm';
+import Decimal from 'decimal.js';
+import { desc, eq, sql } from 'drizzle-orm';
+import { creditsFor, packs, USAGE_STATUSES, type ModelFamily } from './shared';
 import { createDb } from './index';
 import { user } from './auth.schema';
+import { billingPricing } from './schema/billing';
 import { creditAdjustments, creditPurchases, userBilling } from './schema/credits';
-import { models, modelDocs, modelHealthChecks } from './schema/models';
+import { models, modelDocs, providerHealthChecks } from './schema/models';
 import { userNotifications } from './schema/notifications';
 import { litellmKeys, usageEvents } from './schema/usage';
 
@@ -37,18 +40,39 @@ if (!['localhost', '127.0.0.1', '::1', 'host.docker.internal'].includes(host)) {
 /** The account to attach demonstration usage to. Without it, only the catalogue is seeded. */
 const seedUserEmail = process.env.SEED_USER_EMAIL;
 
-const CATALOGUE = [
-	{ slug: 'claude-opus-5', litellm: 'anthropic/claude-opus-5', name: 'Claude Opus 5', provider: 'Anthropic', ctx: 200_000, note: '12 credits per million input tokens, 60 per million output.', order: 10 },
-	{ slug: 'claude-sonnet-5', litellm: 'anthropic/claude-sonnet-5', name: 'Claude Sonnet 5', provider: 'Anthropic', ctx: 200_000, note: '3 credits per million input tokens, 15 per million output.', order: 20 },
-	{ slug: 'gpt-5-6-terra', litellm: 'openai/gpt-5.6-terra', name: 'GPT-5.6 Terra', provider: 'OpenAI', ctx: 400_000, note: '8 credits per million input tokens, 32 per million output.', order: 30 },
-	{ slug: 'gpt-5-6-mini', litellm: 'openai/gpt-5.6-mini', name: 'GPT-5.6 Mini', provider: 'OpenAI', ctx: 400_000, note: '1 credit per million input tokens, 4 per million output.', order: 40 },
-	{ slug: 'gemini-3-5-pro', litellm: 'gemini/gemini-3.5-pro', name: 'Gemini 3.5 Pro', provider: 'Google', ctx: 1_000_000, note: '5 credits per million input tokens, 20 per million output.', order: 50 },
-	{ slug: 'llama-4-405b', litellm: 'together/llama-4-405b', name: 'Llama 4 405B', provider: 'Meta', ctx: 128_000, note: '2 credits per million input tokens, 2 per million output.', order: 60 },
-	{ slug: 'deepseek-v4', litellm: 'deepseek/deepseek-v4', name: 'DeepSeek V4', provider: 'DeepSeek', ctx: 128_000, note: '0.6 credits per million input tokens, 1.8 per million output.', order: 70 },
-	{ slug: 'qwen-3-max', litellm: 'qwen/qwen-3-max', name: 'Qwen 3 Max', provider: 'Alibaba', ctx: 256_000, note: '1.2 credits per million input tokens, 4 per million output.', order: 80 }
+type CatalogueEntry = {
+	slug: string;
+	name: string;
+	provider: string;
+	family: ModelFamily;
+	ctx: number;
+	order: number;
+};
+
+/**
+ * The five families of §1, one model each. `litellm_model_name` is the slug: §8.1 settles
+ * that the slug, the client-facing model name and the upstream code are the same string.
+ *
+ * `pricing_note` deliberately carries **no number**. Every model is priced by the same tier
+ * grid, so a note quoting an amount would go stale at the first repricing and would sit
+ * there contradicting `/pricing` until someone noticed.
+ */
+const CATALOGUE: CatalogueEntry[] = [
+	{ slug: 'claude-opus-5', name: 'Claude Opus 5', provider: 'Anthropic', family: 'claude', ctx: 200_000, order: 10 },
+	{ slug: 'claude-sonnet-5', name: 'Claude Sonnet 5', provider: 'Anthropic', family: 'claude', ctx: 200_000, order: 20 },
+	{ slug: 'gpt-5-6-terra', name: 'GPT-5.6 Terra', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 30 },
+	{ slug: 'gpt-5-6-mini', name: 'GPT-5.6 Mini', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 40 },
+	{ slug: 'deepseek-v4', name: 'DeepSeek V4', provider: 'DeepSeek', family: 'deepseek', ctx: 128_000, order: 50 },
+	{ slug: 'qwen-3-max', name: 'Qwen 3 Max', provider: 'Alibaba', family: 'qwen', ctx: 256_000, order: 60 },
+	{ slug: 'glm-5', name: 'GLM 5', provider: 'Zhipu AI', family: 'glm', ctx: 128_000, order: 70 }
 ];
 
-const doc = (m: (typeof CATALOGUE)[number]) => `## Overview
+const PRICING_NOTE =
+	"Priced by the tier the request's total tokens fall into, the same grid as every model " +
+	'here. Long context is never a surcharge: a 90,000-token request costs what a ' +
+	'15,000-token one costs.';
+
+const doc = (m: CatalogueEntry) => `## Overview
 
 ${m.name} is served through teggrouter's OpenAI-compatible endpoint. Point your editor at
 \`https://api.teggrouter.com/v1\` and set the model to \`${m.slug}\`.
@@ -77,14 +101,17 @@ async function main() {
 		.values(
 			CATALOGUE.map((m) => ({
 				slug: m.slug,
-				litellmModelName: m.litellm,
+				// §8.1: slug = client-facing model name = upstream code, one string throughout.
+				litellmModelName: m.slug,
 				displayName: m.name,
 				provider: m.provider,
+				family: m.family,
 				description: `${m.provider}'s ${m.name}, served through the teggrouter API.`,
 				contextLength: m.ctx,
-				pricingNote: m.note,
+				pricingNote: PRICING_NOTE,
 				sortOrder: m.order,
-				isActive: true
+				isActive: true,
+				isAvailable: true
 			}))
 		)
 		.onConflictDoNothing();
@@ -94,28 +121,28 @@ async function main() {
 		.values(CATALOGUE.map((m) => ({ modelSlug: m.slug, contentMd: doc(m) })))
 		.onConflictDoNothing();
 
-	// Thirty days of five-minute samples would be 8,640 rows per model; one an hour is enough
-	// to draw an availability strip and keeps the seed quick.
+	// Provider reachability, not per-model probes: the check is a plain GET with no inference,
+	// so there is one series for the whole platform (§8.1ter). Hourly rather than every five
+	// minutes — enough to draw the strip, and 720 rows instead of 8,640.
 	const now = Date.now();
-	const samples = CATALOGUE.flatMap((m) =>
-		Array.from({ length: 24 * 30 }, (_, i) => {
-			const available = Math.random() > (m.slug === 'gemini-3-5-pro' ? 0.04 : 0.008);
-			return {
-				modelSlug: m.slug,
-				checkedAt: new Date(now - i * 3_600_000),
-				isAvailable: available,
-				latencyMs: available ? 180 + Math.round(Math.random() * 420) : null
-			};
-		})
-	);
+	const samples = Array.from({ length: 24 * 30 }, (_, i) => {
+		const available = Math.random() > 0.006;
+		return {
+			checkedAt: new Date(now - i * 3_600_000),
+			isAvailable: available,
+			latencyMs: available ? 40 + Math.round(Math.random() * 160) : null
+		};
+	});
 
-	await db.insert(modelHealthChecks).values(samples);
+	await db.insert(providerHealthChecks).values(samples);
 
 	const [{ count }] = await db
 		.select({ count: sql<number>`count(*)::int` })
-		.from(modelHealthChecks);
+		.from(providerHealthChecks);
 
-	console.log(`Seeded ${CATALOGUE.length} models, ${CATALOGUE.length} docs, ${count} health samples.`);
+	console.log(
+		`Seeded ${CATALOGUE.length} models, ${CATALOGUE.length} docs, ${count} provider health samples.`
+	);
 
 	if (seedUserEmail) {
 		await seedAccount(db, seedUserEmail);
@@ -127,11 +154,8 @@ async function main() {
 	process.exit(0);
 }
 
-/** Credits are `numeric(20, 6)`; whole micro-credits keep the arithmetic exact in integers. */
-const MICRO = 1_000_000;
-const toCredits = (micro: number) => (micro / MICRO).toFixed(6);
-
-const PURCHASE_CREDITS = 6500;
+const STARTER = packs[0]!;
+const PURCHASE_CREDITS = STARTER.credits;
 
 async function seedAccount(db: ReturnType<typeof createDb>, email: string) {
 	const [account] = await db.select({ id: user.id }).from(user).where(eq(user.email, email)).limit(1);
@@ -152,9 +176,23 @@ async function seedAccount(db: ReturnType<typeof createDb>, email: string) {
 		.onConflictDoNothing()
 		.returning({ id: litellmKeys.id });
 
+	// Costs come from the grid in force, through the same function that bills a real request.
+	// A seed that invents its own amounts produces a usage page whose credits column cannot be
+	// reconciled with anything, which is the page people then learn to distrust.
+	const [grid] = await db
+		.select({ id: billingPricing.id, saleTiers: billingPricing.saleTiers })
+		.from(billingPricing)
+		.orderBy(desc(billingPricing.createdAt), desc(billingPricing.id))
+		.limit(1);
+
+	if (!grid) {
+		console.log('No billing_pricing row: run `bun run db:migrate` first. Skipping usage.');
+		return;
+	}
+
 	const now = Date.now();
 	const events: (typeof usageEvents.$inferInsert)[] = [];
-	let spentMicro = 0;
+	let spent = new Decimal(0);
 
 	for (let day = 29; day >= 0; day--) {
 		// Uneven by design: a flat line per day is the shape no real usage has, and it is the
@@ -162,29 +200,42 @@ async function seedAccount(db: ReturnType<typeof createDb>, email: string) {
 		const requests = Math.round(Math.random() ** 2 * 18);
 
 		for (let i = 0; i < requests; i++) {
-			const model = CATALOGUE[Math.floor(Math.random() * CATALOGUE.length)];
-			const prompt = 400 + Math.floor(Math.random() * 12_000);
-			const completion = 80 + Math.floor(Math.random() * 2_400);
-			const roll = Math.random();
-			const status = roll > 0.97 ? 'error' : roll > 0.955 ? 'timeout' : 'success';
+			const model = CATALOGUE[Math.floor(Math.random() * CATALOGUE.length)]!;
 
-			// One request in twenty carries no cost: the provider did not report `usage.credits`,
-			// so it was never debited (§8.1bis). The usage page counts these separately, and that
-			// count is only meaningful if the seed actually produces some.
-			const billed = status === 'success' && Math.random() > 0.05;
-			const costMicro = billed ? 20_000 + Math.floor(Math.random() * 380_000) : 0;
-			if (billed) spentMicro += costMicro;
+			// Spread across all three tiers, so the usage page shows the range of prices a real
+			// month produces rather than a single band.
+			const span = Math.random();
+			const prompt =
+				span > 0.97
+					? 90_000 + Math.floor(Math.random() * 120_000)
+					: span > 0.8
+						? 9_000 + Math.floor(Math.random() * 60_000)
+						: 400 + Math.floor(Math.random() * 7_000);
+			const completion = 80 + Math.floor(Math.random() * 2_400);
+
+			const roll = Math.random();
+			const status: (typeof USAGE_STATUSES)[number] =
+				roll > 0.985 ? 'error' : roll > 0.975 ? 'timeout' : roll > 0.95 ? 'incomplete' : 'success';
+
+			// `incomplete` is billed like a success (§8.1bis): the request ran and the provider
+			// charged for it. About one successful request in fifty gets no tier — the rare case
+			// where a human has to look — and the usage page only shows that state if it exists.
+			const billable = status === 'success' || status === 'incomplete';
+			const resolved = billable && Math.random() > 0.02;
+			const cost = resolved ? creditsFor(prompt + completion, grid.saleTiers) : null;
+			if (cost) spent = spent.plus(cost);
 
 			events.push({
 				userId: account.id,
 				litellmKeyId: key?.id ?? null,
-				model: model.litellm,
+				model: model.slug,
 				promptTokens: prompt,
 				completionTokens: completion,
 				totalTokens: prompt + completion,
-				costCredits: billed ? toCredits(costMicro) : null,
+				costCredits: cost,
+				pricingId: cost ? grid.id : null,
 				latencyMs: status === 'timeout' ? 30_000 : 400 + Math.floor(Math.random() * 3_600),
-				ttftMs: status === 'success' ? 120 + Math.floor(Math.random() * 900) : null,
+				ttftMs: billable ? 120 + Math.floor(Math.random() * 900) : null,
 				status,
 				requestId: `seed-${account.id.slice(0, 8)}-${day}-${i}`,
 				createdAt: new Date(now - day * 86_400_000 + i * 97_000)
@@ -202,7 +253,7 @@ async function seedAccount(db: ReturnType<typeof createDb>, email: string) {
 		.values({
 			userId: account.id,
 			dodoPaymentId: `seed_${account.id.slice(0, 8)}`,
-			amountCents: 2500,
+			amountCents: STARTER.amountCents,
 			creditsGranted: String(PURCHASE_CREDITS),
 			status: 'succeeded',
 			createdAt: purchasedAt,
@@ -221,7 +272,7 @@ async function seedAccount(db: ReturnType<typeof createDb>, email: string) {
 
 	// The balance is set to what the movements add up to. A seed whose balance contradicts its
 	// own history is worse than no seed: it teaches you to distrust the page you are testing.
-	const balance = PURCHASE_CREDITS + adjustmentCredits - spentMicro / MICRO;
+	const balance = new Decimal(PURCHASE_CREDITS).plus(adjustmentCredits).minus(spent);
 	await db
 		.update(userBilling)
 		.set({
@@ -234,8 +285,8 @@ async function seedAccount(db: ReturnType<typeof createDb>, email: string) {
 		{
 			userId: account.id,
 			type: 'purchase_confirmation',
-			title: '6,500 credits added',
-			body: 'Your $25 top-up completed.',
+			title: `${PURCHASE_CREDITS.toLocaleString('en-US')} credits added`,
+			body: `Your $${STARTER.amountCents / 100} top-up completed.`,
 			readAt: new Date(now - 29 * 86_400_000),
 			createdAt: purchasedAt
 		},

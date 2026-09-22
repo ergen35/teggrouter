@@ -7,6 +7,7 @@
  */
 export * from './auth.schema';
 
+export * from './schema/billing';
 export * from './schema/credits';
 export * from './schema/usage';
 export * from './schema/models';
