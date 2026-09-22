@@ -878,7 +878,11 @@ aucun ne coûte une requête d'inférence.
 Inchangé.
 
 ### 8.3 Inngest — événements
-Émis depuis SvelteKit : `credit_purchase.initiated`, `support_ticket.created`, `support_message.created` (côté utilisateur). Consommés côté service d'ingestion par des functions dédiées : synchronisation d'usage, confirmation d'achat, notification Telegram, alerte de solde bas.
+**Construit (Étape 3.3)** : émis depuis SvelteKit — `support_ticket.created`/`support_message.created` (`openTicket`/`replyToTicket`, `apps/web/src/lib/remote/support.remote.ts`), `support_ticket.escalated` (`escalateTicket`, `admin-support.remote.ts`, seulement sur la transition qui pose réellement `escalated_at` — un second clic ne renvoie rien) — via `apps/web/src/lib/server/inngest/client.ts`, qui **attrape et journalise** plutôt que de laisser une panne du bus faire échouer l'action qui vient de committer. `credit_purchase.initiated`, qui figurait ici, **n'est pas émis** : rien ne le consomme, la vérité sur un achat arrive avec le webhook, pas avec l'intention de payer.
+
+À émettre depuis le service d'ingestion (Étape 3.4/3.5/3.6, pas encore construit) : `litellm/request.completed`, `payment/succeeded`, `payment/failed`, `credit_balance.low`, `provider/unhealthy`, `provider/recovered`.
+
+Consommés côté service d'ingestion par des functions dédiées : synchronisation d'usage, confirmation d'achat, notification Telegram (`notify-support-telegram`, construite), alerte de solde bas.
 
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
 - `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `check-provider-catalogue` (cron, ci-dessous).
@@ -919,7 +923,7 @@ Le fournisseur amont, lui, conserve de son côté (`"store": true`, `prompt_cach
 - Ne sert **pas** à loguer le contenu des prompts/réponses (§8.7) — seulement les événements applicatifs (requêtes, erreurs, latences, contexte métier léger).
 
 ### 8.9 Notifications staff — Telegram
-Une Inngest function (`notify-support-telegram`) écoute `support_ticket.created`/`support_message.created`, et envoie un message via `POST https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage` vers `TELEGRAM_STAFF_CHAT_ID` (un groupe ou canal Telegram partagé par le staff). Pas de SDK nécessaire, un simple appel HTTP suffit.
+**Construit (Étape 3.3)** : une Inngest function (`notify-support-telegram`, `apps/ingestion/src/inngest/functions/notify-support-telegram.ts`), trois triggers — `support_ticket.created`, `support_message.created`, `support_ticket.escalated` — et envoie un message via `POST https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage` vers `TELEGRAM_STAFF_CHAT_ID` (un groupe ou canal Telegram partagé par le staff). Pas de SDK nécessaire, un simple appel HTTP suffit. **Texte brut, sans `parse_mode`** : `subject` et `body_preview` viennent de l'utilisateur, et les interpréter comme Markdown/HTML les traiterait comme des instructions de mise en forme plutôt que comme du contenu.
 
 ### 8.10 Rendu des fiches modèles (mdsvex)
 `lib/server/content/render-model-doc.ts` compile `model_docs.content_md` en HTML via le pipeline markdown de mdsvex (mode markdown seul, pas de composants Svelte dynamiques — voir §3 pour la justification). Utilisé à l'identique par `models.remote.ts` (`query getModelDoc`, page publique) et par `admin-models.remote.ts` (prévisualisation dans `ModelDocEditor`).
@@ -1000,7 +1004,7 @@ Deux mécanismes distincts, parce que `$app/env/*` n'existe que dans un process 
 
 Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app de démarrer.
 
-⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que treize — celles dont la fonctionnalité existe. Les autres (`DODO_PAYMENTS_ENVIRONMENT`, `DODO_PAYMENTS_RETURN_URL`, `EVLOG_DRAIN_PATH`, `INNGEST_EVENT_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
+⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que dix-sept — celles dont la fonctionnalité existe, `INNGEST_DEV`/`INNGEST_EVENT_KEY` depuis l'Étape 3.3. Les autres (`DODO_PAYMENTS_ENVIRONMENT`, `DODO_PAYMENTS_RETURN_URL`, `EVLOG_DRAIN_PATH`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
 
 | Variable | Portée | Note |
 |---|---|---|
@@ -1017,7 +1021,8 @@ Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app 
 | `EMAIL_FROM` | privée | Expéditeur des e-mails. Sans elle, un reset part sans adresse d'envoi valide |
 | `LOCAL_MAIL_DIR` | privée | Où le driver local écrit les messages, `.mail/` par défaut. Un lien de réinitialisation qui défile dans un terminal est inutilisable ; le fichier est ce qui rend le parcours praticable et testable (§6.1) |
 | `LOCAL_STORAGE_DIR` | privée | Où le driver de stockage local range les pièces jointes, en l'absence de R2 |
-| `INNGEST_EVENT_KEY` | privée | Émission d'events (`inngest.send()`) |
+| `INNGEST_DEV` | privée | `"1"` envoie les events vers un `inngest dev` local (non signé) au lieu d'Inngest Cloud. Lue comme une chaîne littérale, jamais coercée — `"false"` ne doit pas évaluer vrai |
+| `INNGEST_EVENT_KEY` | privée | Émission d'events (`inngest.send()`). **Pas de clé de signature côté web** : cette app n'exécute jamais de function (`serve()` n'y tourne pas), donc rien n'a de requête entrante à vérifier — à la différence de l'ingestion (§11 ci-dessous), qui en a besoin des deux |
 | `ADMIN_TOTP_ISSUER` | privée | Libellé affiché dans l'app d'authentification. Défaut `teggrouter`. À distinguer par environnement : le staff enrôle la 2FA sur recette **et** sur production, et deux entrées portant le même libellé mènent à saisir le code du mauvais environnement sans pouvoir le savoir |
 | `EVLOG_DRAIN_PATH` | privée | Fichier local du drain evlog |
 | `DB_MIGRATIONS_DIR` | privée, **production uniquement** | Dossier où le déploiement a copié `packages/db/migrations`. Lue via `process.env` dans `packages/db`, hors du mécanisme `$app/env` — voir §12 |
@@ -1230,7 +1235,7 @@ Inchangé — écriture `usage_events` enrichie (latence/statut), branchement de
 1. `attachments.remote.ts`, `support.remote.ts` côté `(app)`.
 2. `admin-support.remote.ts` : `listSupportTickets`, `getSupportTicket`, `replyToTicket`, escalade.
 3. Pages `(admin)/admin/support` et `[ticketId]` (accès admin + moderator), composant `AdminTicketThread` partagé avec `support/TicketThread`.
-4. Fonction Inngest `notify-support-telegram` sur `support_ticket.created`/`support_message.created`.
+4. Fonction Inngest `notify-support-telegram` sur `support_ticket.created`/`support_message.created`/`support_ticket.escalated`.
 5. Contenu complet de `lib/config/integrations.ts` en priorisant **Codex, Cursor, Zed**, puis les autres outils.
 6. Finalisation des pages `/docs/integrations/[tool]`.
 

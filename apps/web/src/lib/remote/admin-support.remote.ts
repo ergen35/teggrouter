@@ -24,6 +24,8 @@ import {
 } from '@teggrouter/db';
 import { LOCAL_STORAGE_DIR, R2_ACCOUNT_ID } from '$app/env/private';
 import { db } from '#lib/server/db';
+import { emitSupportTicketEscalated } from '#lib/server/inngest/client';
+import { eventIds } from '@teggrouter/shared';
 import {
 	mayReadUser,
 	requireAdminActor,
@@ -692,7 +694,7 @@ export const escalateTicket = command(ticketRef, async ({ ticketId }) => {
 	const actor = requireStaffActor();
 
 	const [ticket] = await db
-		.select({ id: supportTickets.id })
+		.select({ id: supportTickets.id, subject: supportTickets.subject })
 		.from(supportTickets)
 		.where(and(eq(supportTickets.id, ticketId), moderatorScope(actor)))
 		.limit(1);
@@ -704,16 +706,25 @@ export const escalateTicket = command(ticketRef, async ({ ticketId }) => {
 	//
 	// `updated_at` is not bumped: the flag is staff-internal and the customer saw nothing, so
 	// it must not reorder a column the queue labels "last activity".
-	await db
+	const escalatedAt = new Date();
+	const [escalated] = await db
 		.update(supportTickets)
-		.set({ escalatedAt: new Date() })
-		.where(and(eq(supportTickets.id, ticketId), isNull(supportTickets.escalatedAt)));
+		.set({ escalatedAt })
+		.where(and(eq(supportTickets.id, ticketId), isNull(supportTickets.escalatedAt)))
+		.returning({ id: supportTickets.id });
 
 	// No message is written to the thread. `support_messages.author_type` is only 'user' or
 	// 'staff' — every row is visible to the customer — so an escalation note would tell the
 	// person the ticket is about that they have been reported. The flag lives on the ticket.
-	// Nothing is sent anywhere either: Telegram staff alerts (§8.9) need Inngest, which is not
-	// provisioned. An admin sees this in the queue, and nowhere else.
+
+	if (escalated) {
+		// Only on the row that actually flipped: a second click found `escalated_at` already
+		// set, updated nothing, and must not alert staff a second time about the same report.
+		await emitSupportTicketEscalated(
+			{ ticket_id: ticketId, escalated_by: actor.id, subject: ticket.subject },
+			eventIds.ticketEscalated(ticketId, escalatedAt.toISOString())
+		);
+	}
 
 	void getAdminTicket(ticketId).refresh();
 });

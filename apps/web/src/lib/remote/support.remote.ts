@@ -23,6 +23,8 @@ import {
 	sanitiseAttachmentName
 } from '#lib/config/attachments';
 import { listTicketAttachments } from '#lib/remote/attachments.remote';
+import { emitSupportMessageCreated, emitSupportTicketCreated } from '#lib/server/inngest/client';
+import { eventIds } from '@teggrouter/shared';
 
 /** Remote functions run outside the route's guards, so each one re-establishes who is asking. */
 function requireUserId(): string {
@@ -139,6 +141,8 @@ const attachmentSlots = z
 
 export const openTicket = form(z.object({ subject, body }), async (input) => {
 	const userId = requireUserId();
+	const { locals } = getRequestEvent();
+	const userEmail = locals.user!.email;
 
 	const ticketId = await db.transaction(async (tx) => {
 		const [ticket] = await tx
@@ -153,9 +157,19 @@ export const openTicket = form(z.object({ subject, body }), async (input) => {
 		return ticket.id;
 	});
 
-	// The §8.9 event `support_ticket.created` — which notifies staff on Telegram — is emitted by
-	// the ingestion service once Inngest is provisioned. Until then a ticket is visible in the
-	// admin queue and nowhere else, which is the honest state rather than a silent failure.
+	// §8.9: notifies staff on Telegram, from the ingestion service — this only sends the
+	// event, committed after the transaction so a bus failure never rolls back a ticket that
+	// was in fact opened.
+	await emitSupportTicketCreated(
+		{
+			ticket_id: ticketId,
+			user_id: userId,
+			user_email: userEmail,
+			subject: input.subject,
+			body_preview: input.body.slice(0, 300)
+		},
+		eventIds.ticketCreated(ticketId)
+	);
 
 	redirect(303, `/support/${ticketId}`);
 });
@@ -164,9 +178,11 @@ export const replyToTicket = form(
 	z.object({ ticketId: z.uuid(), body, attachments: attachmentSlots }),
 	async ({ ticketId, body: message, attachments }): Promise<ReplyResult> => {
 		const userId = requireUserId();
+		const { locals } = getRequestEvent();
+		const userEmail = locals.user!.email;
 
 		const [ticket] = await db
-			.select({ id: supportTickets.id })
+			.select({ id: supportTickets.id, subject: supportTickets.subject })
 			.from(supportTickets)
 			.where(and(eq(supportTickets.id, ticketId), eq(supportTickets.userId, userId)))
 			.limit(1);
@@ -251,6 +267,7 @@ export const replyToTicket = form(
 
 		const storage = storageDriver(R2_ACCOUNT_ID, LOCAL_STORAGE_DIR ?? defaultStorageDir);
 		const written: string[] = [];
+		let messageId = '';
 
 		try {
 			// The objects go first. A row pointing at a file nobody wrote is a download that 404s
@@ -267,6 +284,8 @@ export const replyToTicket = form(
 					.insert(supportMessages)
 					.values({ ticketId, authorType: 'user', authorId: userId, body: message })
 					.returning({ id: supportMessages.id });
+
+				messageId = row.id;
 
 				if (prepared.length > 0) {
 					await tx.insert(supportAttachments).values(
@@ -306,6 +325,18 @@ export const replyToTicket = form(
 					'send it without the attachment.'
 			};
 		}
+
+		await emitSupportMessageCreated(
+			{
+				ticket_id: ticketId,
+				user_id: userId,
+				user_email: userEmail,
+				subject: ticket.subject,
+				message_id: messageId,
+				body_preview: message.slice(0, 300)
+			},
+			eventIds.messageCreated(messageId)
+		);
 
 		void getTicket(ticketId).refresh();
 		void listTickets().refresh();
