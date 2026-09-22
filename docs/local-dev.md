@@ -100,10 +100,12 @@ useful for checking the hook itself without touching real inference:
 
 ```bash
 # Mint a key for a real user id already in your database (via /api-keys in the app, or
-# directly against the proxy for a quick check):
+# directly against the proxy for a quick check). `user_id` is required here, not optional —
+# measured live: without it, standard_logging_object.metadata.user_api_key_user_id stays
+# null on every request this key makes, even though litellm_keys.user_id is correct.
 curl -X POST http://127.0.0.1:4000/key/generate \
   -H "authorization: Bearer $LITELLM_MASTER_KEY" -H "content-type: application/json" \
-  -d '{"key_alias": "tr_<uuid>", "key": "sk-tgr_<hex>"}'
+  -d '{"key_alias": "tr_<uuid>", "key": "sk-tgr_<hex>", "user_id": "<the same uuid>"}'
 
 curl -X POST http://127.0.0.1:4000/v1/chat/completions \
   -H "authorization: Bearer sk-tgr_<hex>" -H "content-type: application/json" \

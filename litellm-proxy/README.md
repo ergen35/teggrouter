@@ -45,13 +45,55 @@ running container — these are no longer open questions:
   empty) would see the provider's exact wording. `async_post_call_failure_hook` in
   `custom_callbacks.py` should rewrite these to a generic message before go-live — not done
   yet, tracked in the spec.
+- **Q2 — resolved, once the account was funded and a request could actually complete.**
+  `original_response`'s *shape* tracks which upstream API LiteLLM actually called, not which
+  client-facing surface received the request: under the `openai/<slug>` routing this proxy
+  uses, `/v1/responses` **and** `/v1/messages` both reach the upstream's Responses API and get
+  back the same Responses-shaped body (a `status` key), where `tool_usage` (incl.
+  `web_search.num_requests`) lives at the **top level, a sibling of `usage`, never inside it**
+  — confirmed live by watching `web_search.num_requests` go from `0` to `1` on a real search.
+  `/v1/chat/completions` gets a Chat-Completions-shaped body (a `choices` key) that
+  structurally has no `tool_usage` field at all — and the provider refuses a `web_search` tool
+  there outright (400), so that gap can't actually bite for that tool. On a **streaming**
+  call, `original_response` is unusable regardless of surface — measured as an un-awaited
+  coroutine (`/v1/chat/completions`) or `None` (`/v1/responses`, even mid-tool-call, despite
+  the wire's own final SSE event carrying `tool_usage`). `combined_usage_object`, the fallback
+  this file used to reach for on a stream, was deleted after confirming live that this image
+  never populates it — an untested fallback removed per this file's own rule, not left in as
+  a guess. None of this breaks billing: `standard_logging_object.total_tokens` is correct on
+  a stream regardless, and that is what pricing keys on.
+- **Q4 — resolved.** `status_fields.llm_api_status` is **always `"success"`** on this image
+  for any call that reached the upstream — confirmed by forcing a real truncation on all
+  three surfaces and reading `"success"` back every time. `_map_status` now reads
+  `original_response` by shape instead: `status == "incomplete"` (Responses-shaped),
+  `choices[0].finish_reason == "length"` (Chat Completions-shaped), `stop_reason ==
+  "max_tokens"` (native Anthropic-shaped, not yet exercised live). **One gap remains, found
+  and not fixed**: a *streamed* `/v1/chat/completions` truncation has no reliable signal at
+  all — `original_response` is unusable, and even
+  `standard_logging_object["response"]["choices"][0]["finish_reason"]` reads back `"stop"`
+  when the wire itself said `"length"` (the redaction pass that scrubs `response` for
+  `turn_off_message_logging` clobbers it along the way). This doesn't change what's billed
+  (`incomplete` costs the same as `success`), only whether it's traced as one.
+- **Q5 — resolved.** A real `web_search` call on `/v1/responses` returned real results with
+  citations, and `tool_usage.web_search.num_requests` went from `0` to `1`. It is **not**
+  billed as a separate line item: the search's own cost already shows up in
+  `usage.total_tokens` (8,432 input tokens on that call vs. 62 on a plain tool call), so the
+  existing token-tier grid already covers it. `num_requests` is available for audit/telemetry
+  if a flat per-search surcharge is ever added later, but nothing requires it today.
+- **A second finding while reading `LiteLLM_SpendLogs` directly**: its `request_id` column is
+  the *upstream's* response id (`chatcmpl-…`, or an opaque base64 blob for a Responses-shaped
+  call) — **not** `litellm_call_id`. The only place `litellm_call_id` survives on that table
+  is `metadata->>'litellm_call_id'` (jsonb), confirmed identical to what this callback
+  receives, across five consecutive real requests. `reconcile-spend-logs` (Phase 3) must diff
+  on that JSON path, not on the `request_id` column.
+- **A third finding**: `/key/generate` must be called with `user_id` set explicitly, or
+  `standard_logging_object.metadata.user_api_key_user_id` stays `null` on every request made
+  with that key — even though our own `litellm_keys.user_id` is correct. `key_alias` alone
+  (what this file's own examples used) is not enough.
 
-What's still open — and genuinely couldn't be resolved this session because no request
-actually **completed** (the `gpt` family's real account balance was at zero; the `claude`
-family reported itself `temporarily_unavailable`) — is Q2 (does `tool_usage` reach the
-callback), Q4 (what `incomplete` looks like per surface), and Q5 (`web_search` billing), plus
-the 10,000-token boundary reading. Re-run steps 4–6 of the protocol below once a request can
-actually complete.
+What's still open: the 10,000-token boundary reading (no request was built exactly on that
+line this session), and the one streaming-truncation gap above. Everything else the original
+protocol asked for a real completion to answer now has one.
 
 ## Local stack
 

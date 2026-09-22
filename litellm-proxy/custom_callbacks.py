@@ -30,16 +30,28 @@ things that would otherwise be guesses with money attached:
   callback's ``standard_logging_payload``, which only has those as
   ``metadata["user_api_key_alias"]`` / ``metadata["user_api_key_user_id"]``.
 
-What §8.1bis leaves for the ingestion service to measure and is deliberately NOT decided
-here: whether ``tool_usage`` survives on the Responses path, what ``status: "incomplete"``
-looks like per surface, and whether ``total_tokens`` ever includes ``web_search`` requests.
-This file forwards the rawest usage material it can reach (``original_response``, the
-normalized totals, and the standard logging payload's own fields) and lets the ingestion
-service — which owns the pricing grid and can be redeployed without rebuilding this image —
-decide what to trust. Keeping that decision out of Python is also why this file has no
-dependency on ``packages/shared``: two implementations of the pricing *function* are kept in
-sync by ``tiers.py`` + ``test_tiers.py``; a policy decision about which usage field to
-believe is not duplicated at all.
+§8.1bis Q2/Q4/Q5, measured against the funded real provider (Étape 5bis, second pass — see
+``_parse_original_response``/``_map_status``): ``tool_usage`` (incl. ``web_search.num_requests``)
+survives on a non-streaming Responses-shaped body only, which is what both ``/v1/responses``
+*and* ``/v1/messages`` get back under this proxy's ``openai/<slug>`` routing — never on
+``/v1/chat/completions`` (Chat Completions-shaped, no such field; the provider also flatly
+refuses a ``web_search`` tool there, 400). ``incomplete`` is real and per-surface-shape
+(``status == "incomplete"``, ``finish_reason == "length"``, ``stop_reason == "max_tokens"``),
+never visible through ``status_fields.llm_api_status`` (always ``"success"``ing on this image,
+confirmed against a forced truncation on all three surfaces). Both are unrecoverable on a
+*streaming* call — ``original_response`` measured live as an un-awaited coroutine
+(``/v1/chat/completions``) or ``None`` (``/v1/responses``, even mid-tool-call); this does not
+break billing (``standard_logging_object.total_tokens`` is still correct on a stream, and
+that is what pricing keys on) but it does mean a truncated streamed
+``/v1/chat/completions`` response is indistinguishable from a plain success at this layer —
+a known, not-yet-closed gap, not a guess passed off as settled. This file forwards the
+rawest usage material it can reach (``original_response``, the normalized totals, and the
+standard logging payload's own fields) and lets the ingestion service — which owns the
+pricing grid and can be redeployed without rebuilding this image — decide what to trust.
+Keeping that decision out of Python is also why this file has no dependency on
+``packages/shared``: two implementations of the pricing *function* are kept in sync by
+``tiers.py`` + ``test_tiers.py``; a policy decision about which usage field to believe is
+not duplicated at all.
 """
 
 from __future__ import annotations
@@ -260,14 +272,15 @@ class ProxyHandler(CustomLogger):
 		request_id = slp.get("litellm_call_id") or kwargs.get("litellm_call_id")
 		metadata: dict = slp.get("metadata") or {}
 
-		usage, tool_usage_known = _extract_raw_usage(kwargs)
+		parsed_response = _parse_original_response(kwargs)
+		usage, tool_usage_known = _extract_raw_usage(kwargs, parsed_response)
 
 		payload = {
 			"request_id": request_id,
 			"model": slp.get("model_group") or kwargs.get("model"),
 			"user_id": metadata.get("user_api_key_user_id"),
 			"key_alias": metadata.get("user_api_key_alias"),
-			"status": _map_status(status, slp),
+			"status": _map_status(status, slp, parsed_response),
 			"usage": usage,
 			"tool_usage_known": tool_usage_known,
 			"normalized": {
@@ -358,53 +371,91 @@ def _estimate_prompt_tokens(data: dict) -> int:
 		return 0
 
 
-def _extract_raw_usage(kwargs: dict) -> tuple[dict | None, bool]:
+def _parse_original_response(kwargs: dict) -> dict | None:
+	"""``kwargs["original_response"]`` on a *non-streaming* call: the raw upstream body,
+	parsed. Measured (Étape 5bis, second pass): its shape tracks which upstream API LiteLLM
+	actually called, not which client-facing surface received the request — under the
+	`openai/<slug>` routing this proxy uses, both `/v1/responses` and `/v1/messages` reach the
+	upstream's Responses API and get the *same* Responses-shaped body back here (a `status`
+	key), while `/v1/chat/completions` gets a Chat Completions-shaped body (a `choices` key).
+	A model served natively (`anthropic/<slug>`, not in the catalogue today) would show up
+	here as Anthropic-shaped (a `stop_reason` key, no `status`/`choices`).
+
+	On a *streaming* call this is unusable: measured live as an un-awaited coroutine on
+	`/v1/chat/completions` and as `None` on `/v1/responses` (even one invoking a tool) — never
+	a string or a dict. Both cases fall through to `None` here, same as an unparseable string.
+	"""
+	original = kwargs.get("original_response")
+	if isinstance(original, str):
+		try:
+			return json.loads(original)
+		except (json.JSONDecodeError, TypeError):
+			return None
+	if isinstance(original, dict):
+		return original
+	return None
+
+
+def _extract_raw_usage(kwargs: dict, parsed_response: dict | None) -> tuple[dict | None, bool]:
 	"""The rawest usage material reachable from this callback, and whether it is believed to
 	carry `tool_usage`. Never logged, alerted on, or written outside `_maybe_dump` — see the
 	module docstring's warning about `original_response`.
 	"""
-	original = kwargs.get("original_response")
-	parsed: dict | None = None
-	if isinstance(original, str):
-		try:
-			parsed = json.loads(original)
-		except (json.JSONDecodeError, TypeError):
-			parsed = None
-	elif isinstance(original, dict):
-		parsed = original
-
-	if isinstance(parsed, dict):
-		usage = parsed.get("usage")
+	if isinstance(parsed_response, dict):
+		usage = parsed_response.get("usage")
 		if isinstance(usage, dict):
-			tool_usage = usage.get("tool_usage", parsed.get("tool_usage"))
+			# Measured: on a Responses-shaped body, `tool_usage` (incl. `web_search.num_requests`,
+			# §8.1bis Q5) sits at the top level, a sibling of `usage`, never inside it — the
+			# `usage.get(..., parsed_response.get(...))` fallback is what actually finds it.
+			tool_usage = usage.get("tool_usage", parsed_response.get("tool_usage"))
 			return ({**usage, "tool_usage": tool_usage} if tool_usage is not None else usage), (
 				tool_usage is not None
 			)
 
-	# Streaming responses do not populate `original_response` the same way — fall back to
-	# whatever the combined/complete usage object carried, extras included when the response
-	# path preserves them (§8.1bis: Responses does via `model_extra`, chat/completions may not).
-	combined = kwargs.get("combined_usage_object")
-	if combined is not None:
-		dumped = combined.model_dump() if hasattr(combined, "model_dump") else dict(combined)
-		tool_usage = dumped.get("tool_usage")
-		return dumped, tool_usage is not None
-
+	# Streaming: measured to have no working fallback in this image (`combined_usage_object`
+	# is never populated — the field this used to fall back to was deleted here after
+	# confirming that live, per the README's own instruction to delete an untested fallback
+	# rather than ship a guess). `standard_logging_object.total_tokens` (used by `_report_usage`
+	# via `normalized`) is the only reliably populated total-tokens signal on a stream, and it
+	# is what billing actually keys on — this return only affects `tool_usage_known`, which
+	# ends up `False` for every streaming request, tool-using or not.
 	return None, False
 
 
-def _map_status(callback_status: str, slp: dict) -> str:
+def _map_status(callback_status: str, slp: dict, parsed_response: dict | None) -> str:
 	if callback_status == "failure":
 		error_class = (slp.get("error_information") or {}).get("error_class") or ""
 		return "timeout" if "timeout" in error_class.lower() else "error"
 
-	# §8.1bis Q4: what `incomplete` looks like per surface is confirmed by the measurement
-	# protocol, not assumed here. `finish_reason`/`stop_reason`/`incomplete_details` are read
-	# defensively from whatever the response object exposes; anything not recognized is a
-	# plain success rather than a guess.
-	status_fields = slp.get("status_fields") or {}
-	if status_fields.get("llm_api_status") == "incomplete":
-		return "incomplete"
+	# §8.1bis Q4, measured (Étape 5bis, second pass): `status_fields.llm_api_status` is
+	# *always* `"success"` for a call that reached the upstream at all — it never reflects a
+	# provider-side truncation on any of the three surfaces, forcing/observing `incomplete` on
+	# each one live. The real signal is on `original_response` itself, keyed by its shape (see
+	# `_parse_original_response`):
+	if isinstance(parsed_response, dict):
+		if "status" in parsed_response:  # Responses-shaped (serves /v1/responses AND /v1/messages here)
+			if parsed_response.get("status") == "incomplete":
+				return "incomplete"
+		elif "choices" in parsed_response:  # Chat Completions-shaped (/v1/chat/completions)
+			choices = parsed_response.get("choices") or []
+			if choices and choices[0].get("finish_reason") == "length":
+				return "incomplete"
+		elif parsed_response.get("stop_reason") == "max_tokens":  # native Anthropic-shaped
+			return "incomplete"
+
+	# Streaming: `original_response` is unusable (see `_parse_original_response`), so
+	# `parsed_response` is `None` and this always falls through to `"success"`. Measured live on
+	# `/v1/chat/completions` (max_tokens forced a real truncation): `original_response` was a
+	# coroutine, `complete_streaming_response` was `None`, and even
+	# `standard_logging_object["response"]["choices"][0]["finish_reason"]` read back `"stop"`
+	# rather than the wire's actual `"length"` — the redaction pass that scrubs `response` for
+	# `turn_off_message_logging` overwrites it along the way, so it is not a usable signal
+	# either. This does not create a billing error — §8.1bis debits `incomplete` at the same
+	# price as `success` — but it does mean a truncated *streamed* `/v1/chat/completions`
+	# response currently shows as a plain success in usage history, silently losing the
+	# distinct "cut short" trace §8.1bis otherwise promises. Tracked as a known gap, not fixed
+	# here: closing it needs the ingestion service (or this hook) to inspect the SSE stream
+	# itself, which is Phase 3 scope.
 	return "success"
 
 

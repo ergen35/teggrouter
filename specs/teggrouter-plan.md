@@ -640,11 +640,18 @@ donc été nécessaire.
 > le fournisseur est à sec). À corrigir avant le go-live : `async_post_call_failure_hook` dans
 > `custom_callbacks.py` doit réécrire ces corps en un message générique, pas les laisser passer.
 
-> ⚠️ **Toujours ouvert : la borne des 10 000, `tool_usage`, `incomplete`, `web_search`.**
-> Nécessitent une complétion **réussie**, qu'aucun modèle n'a produite pendant cette session de
-> mesure — la famille `gpt` était bloquée par un solde fournisseur à zéro, la famille `claude`
-> par une indisponibilité temporaire annoncée par le fournisseur lui-même. À rejouer dès qu'un
-> modèle répond réellement.
+**Résolu par mesure (Étape 5bis, second passage, compte fournisseur approvisionné)** :
+`tool_usage` (dont `web_search.num_requests`), `incomplete`, et le mécanisme de détection
+utilisable en pratique — voir §8.1bis, qui referme les trois questions ouvertes précédentes.
+Reste ouvert : la borne des 10 000 (aucune requête n'a été construite pile sur cette limite
+pendant cette session).
+
+> ⚠️ **`gpt-6-astra` refuse les outils sur `/v1/chat/completions`** (400 `Use /v1/responses
+> for tools with GPT-6 Astra`), alors que `gpt-5.6-terra` les y accepte sans problème — un
+> comportement propre au modèle, pas à la famille ni à la surface en général. Un client qui
+> passe des `tools` sur `/v1/chat/completions` pour `gpt-6-astra` spécifiquement recevra cette
+> erreur amont telle quelle (voir le 🛑 juste au-dessus). À documenter dans le guide du modèle
+> à l'Étape 5ter plutôt qu'à corriger ici — ce n'est pas un bug du proxy.
 
 > ⚠️ **Le guide Codex du §7.1 n'a pas de clé `wire_api`**, et Codex bascule par défaut sur
 > `responses` pour un fournisseur personnalisé. C'est le premier guide de la liste et le plus
@@ -679,7 +686,11 @@ endroits : faux dans les deux cas, à corriger à l'Étape 5ter. **Vérifié con
 `ghcr.io/berriai/litellm:v1.102.0`** (§12) : `/key/generate` accepte un paramètre `key` frappé par
 l'appelant et le renvoie tel quel — une clé `sk-tgr_<hex>` testée en local est repartie identique,
 sans drapeau à poser. `server/litellm/index.ts` (Étape 5ter) mintera donc le secret lui-même, comme
-il mint déjà l'alias `tr_<uuid>` (`litellm_key_id`).
+il mint déjà l'alias `tr_<uuid>` (`litellm_key_id`). **Mesuré aussi : `/key/generate` doit
+recevoir `user_id` à la création**, sans quoi `standard_logging_object.metadata.user_api_key_user_id`
+reste `null` sur toute requête faite avec cette clé — un `/key/generate` qui n'envoie que
+`key_alias` (comme testé initialement) laisse ce champ vide côté LiteLLM même si notre propre
+table `litellm_keys` a le bon `user_id`.
 
 > 🛑 **Ne jamais poser de `max_budget` sur une clé.** LiteLLM le ferait respecter en dollars
 > calculés depuis sa propre table de prix publics, qui ne sait rien des cauris ni des tranches. Des
@@ -758,35 +769,72 @@ Trois faits, tous porteurs :
 > différence de comportement entre les deux chemins est exactement le genre de détail qui aurait
 > fait perdre la facturation si nous en avions dépendu.
 
-> ⚠️ **Question ouverte, et angle mort connu : ce que le callback de succès reçoit exactement.**
-> Pour une requête Responses, on ne sait pas encore s'il reçoit le payload brut, l'objet converti,
-> ou les deux — et c'est là que se joue la récupération de `tool_usage`. À mesurer contre un proxy
-> réel avant l'Étape 6, pas à supposer.
+> **Résolu par mesure (Étape 5bis, second passage)** : le callback reçoit `original_response`,
+> le corps brut amont — jamais l'objet converti — mais **seulement sur une requête non
+> streamée**. Son *shape* suit l'API amont que LiteLLM a réellement appelée, pas la surface
+> cliente : sous l'hypothèse `openai/<slug>`, `/v1/responses` **et** `/v1/messages` appellent
+> toutes les deux l'API Responses du fournisseur et reçoivent le même corps « Responses-shaped »
+> (une clé `status`), où `tool_usage` (dont `web_search.num_requests`) vit **au niveau racine,
+> à côté de `usage`, jamais dedans** — confirmé en forçant une vraie recherche web sur
+> `/v1/responses` : `tool_usage.web_search.num_requests` passe de `0` à `1`. `/v1/chat/completions`
+> reçoit un corps « Chat Completions-shaped » (clé `choices`) qui **n'a structurellement aucun
+> champ `tool_usage`** — et le fournisseur refuse d'ailleurs categoriquement un outil
+> `web_search` sur cette surface (400 `Supported values are: 'function' and 'custom'`), donc
+> l'angle mort ne peut pas s'y produire pour ce tool-là précisément.
 >
-> Ce qui rend la question sérieuse, c'est que **l'alerte de divergence ci-dessus ne rattrape pas ce
-> cas**. Elle compare le `total_tokens` annoncé à `input + output`, donc elle voit ce que le
-> fournisseur compte *dans* `usage` — elle ne voit rien d'un bloc `tool_usage` qui ne nous serait
-> jamais parvenu. On sous-facturerait en silence, et le seul filet restant serait la réconciliation
-> périodique contre leur facture.
+> **Sur une requête streamée, `original_response` est inutilisable** — mesuré comme une
+> coroutine jamais attendue (`/v1/chat/completions`) ou `None` (`/v1/responses`, y compris en
+> plein appel d'outil, alors que le dernier événement SSE contient bel et bien `tool_usage`
+> sur le fil). Le filet ne casse pas la facturation elle-même : `standard_logging_object.total_tokens`
+> reste correct en streaming (c'est lui qui fixe la tranche), donc le coût réel est toujours
+> perçu. Ce qui se perd, c'est la **visibilité** sur `tool_usage`/`web_search.num_requests` —
+> `custom_callbacks.py` renvoie `tool_usage_known: false` sur tout appel streamé, avec ou sans
+> outil. Tant que la facturation reste au tier sur `total_tokens` (aucun supplément forfaitaire
+> par recherche web), ce n'est pas un manque à gagner ; ça le deviendrait le jour où une
+> facturation séparée du `num_requests` serait ajoutée.
 
 #### Quand débiter
 
-Débit **uniquement** sur une requête réussie (`status: "completed"`), dans la même transaction que
-l'insertion de `usage_events`, sans hold. `cost_credits` reste `NULL` quand la requête a échoué, ou
-quand sa tranche n'a pas pu être résolue — un cas laissé à un humain plutôt que deviné.
-`usage_events.pricing_id` enregistre la version de grille qui a produit le montant, sans quoi un
-débit devient inexplicable dès le premier reprix.
+Débit sur `status in ('success', 'incomplete')` (§ décisions actées : `incomplete` débité comme
+un succès), dans la même transaction que l'insertion de `usage_events`, sans hold. `cost_credits`
+reste `NULL` quand la requête a échoué, ou quand sa tranche n'a pas pu être résolue — un cas laissé
+à un humain plutôt que deviné. `usage_events.pricing_id` enregistre la version de grille qui a
+produit le montant, sans quoi un débit devient inexplicable dès le premier reprix.
+
+**Détecter `incomplete`, mesuré (Étape 5bis, second passage) : jamais via
+`status_fields.llm_api_status`**, qui vaut `"success"` sur toute requête ayant atteint l'amont,
+truncature ou non — confirmé en forçant une troncature réelle sur les trois surfaces. Le signal
+correct est dans `original_response`, lu selon son *shape* (voir `_parse_original_response` /
+`_map_status` dans `custom_callbacks.py`) : `status == "incomplete"` (Responses-shaped, donc
+`/v1/responses` et `/v1/messages`), `choices[0].finish_reason == "length"`
+(`/v1/chat/completions`), ou `stop_reason == "max_tokens"` (Anthropic natif, pas encore servi ici).
+**Angle mort restant, mesuré et non corrigé** : sur une requête **streamée** vers
+`/v1/chat/completions`, aucun champ fiable ne distingue une troncature — `original_response` est
+une coroutine jamais attendue, et même
+`standard_logging_object["response"]["choices"][0]["finish_reason"]` ment (lu `"stop"` alors que
+le fil disait `"length"` — la rédaction de `response` pour `turn_off_message_logging` écrase la
+vraie valeur au passage). Sans conséquence sur le montant débité (`incomplete` coûte le même prix
+que `success`), mais la trace distincte que promet la décision actée se perd silencieusement pour
+ce cas précis ; fermer cet angle mort demanderait d'inspecter le flux SSE lui-même, hors périmètre
+de cette session.
 
 #### Questions ouvertes chez le fournisseur
-
-Non résolues, et elles portent sur des chiffres :
 
 1. **La borne des 10 000** — « au maximum 10 000 » (Express) et « between 10,000 and 100,000 »
    (Étendu) la revendiquent toutes les deux. L'écart vaut 4,8× sur la requête qui s'y trouve.
    Lecture retenue en attendant : borne **haute incluse**, donc 10 000 tokens est Express.
-2. **`status: "incomplete"`** — facturé ou non ? Fréquent quand un outil plafonne
-   `max_output_tokens`.
-3. **`web_search.num_requests`** — ce n'est pas un compte de tokens ; facturé à part ?
+   Toujours ouverte — aucune requête construite pile sur cette limite pendant la session de mesure.
+
+**Résolues par mesure (Étape 5bis, second passage)** :
+
+- **`status: "incomplete"`** — débité comme un succès (décision actée dès le §1, pas remise en
+  cause par la mesure), voir la détection ci-dessus.
+- **`web_search.num_requests`** — pas un supplément forfaitaire séparé : une vraie recherche web
+  déclenchée sur `/v1/responses` a fait passer `web_search.num_requests` de `0` à `1`, mais le
+  coût réel de cette recherche (le contenu des résultats injecté dans le contexte) se voit déjà
+  dans `usage.total_tokens` (8 432 tokens d'entrée sur cette requête, contre 62 sur un appel
+  d'outil classique sans recherche) — donc déjà couvert par la facturation au tier existante,
+  sans ligne de facturation séparée à ajouter.
 
 ### 8.1ter Disponibilité des modèles
 
@@ -834,7 +882,7 @@ Inchangé.
 
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
 - `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `check-provider-catalogue` (cron, ci-dessous).
-- **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale.
+- **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale. **Mesuré (Étape 5bis, second passage)** : la colonne `request_id` de `LiteLLM_SpendLogs` porte l'id de la réponse amont, pas notre identifiant — la clé de diff correcte est `metadata->>'litellm_call_id'` (jsonb), confirmée identique à ce que le callback reçoit sur des requêtes réelles.
 - Webhook DodoPayments, intégration LiteLLM (usage), contrôle de disponibilité du fournisseur (§8.1ter — **pas** le `/health` de LiteLLM, qui coûte une requête d'inférence par modèle).
 - Seul service à écrire `usage_events`, `credit_purchases`, `provider_health_checks`, `provider_model_snapshots`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
 
