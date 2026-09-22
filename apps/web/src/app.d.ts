@@ -1,3 +1,4 @@
+import type { RequestLogger } from 'evlog';
 import type { auth } from '#lib/server/auth';
 
 /**
@@ -10,6 +11,8 @@ declare global {
 		interface Locals {
 			user?: typeof auth.$Infer.Session.user;
 			session?: typeof auth.$Infer.Session.session;
+			/** Set by evlog's `handle` hook, before `handleAuth` runs (§9 — hook order). */
+			log: RequestLogger;
 		}
 	}
 }

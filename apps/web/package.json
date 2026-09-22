@@ -28,6 +28,7 @@
 		"date-fns": "^4.4.0",
 		"decimal.js": "^10.6.0",
 		"dodopayments": "^2.51.0",
+		"evlog": "^2.29.0",
 		"inngest": "^4.20.0",
 		"layerchart": "^2.5.0",
 		"lucide-svelte": "^1.0.1",

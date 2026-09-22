@@ -5,6 +5,7 @@ import type { Drivers } from '../../drivers';
 import { log } from '../../log';
 import type { Env } from '../../env';
 import type { InngestClient } from '../client';
+import { logRunContext } from '../logging';
 
 /**
  * §8.6: at most one email per recharge cycle, even under debits that raced to cross the 90%
@@ -24,7 +25,9 @@ import type { InngestClient } from '../client';
 export function createCheckLowBalanceAndNotify(client: InngestClient, db: Database, env: Env, drivers: Drivers) {
 	return client.createFunction(
 		{ id: 'check-low-balance-and-notify', retries: 4, triggers: { event: EVENTS.creditBalanceLow.name } },
-		async ({ event }) => {
+		async ({ event, runId, attempt }) => {
+			logRunContext('check-low-balance-and-notify', runId, attempt);
+
 			const parsed = EVENTS.creditBalanceLow.schema.safeParse(event.data);
 			if (!parsed.success) {
 				log.error('check_low_balance_unparseable', { issues: parsed.error.issues });

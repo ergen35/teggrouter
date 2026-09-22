@@ -3,6 +3,7 @@ import { EVENTS } from '@teggrouter/shared';
 import type { Database } from '../../db';
 import { log } from '../../log';
 import type { InngestClient } from '../client';
+import { logRunContext } from '../logging';
 
 /**
  * `payment/failed` → a row in `credit_purchases`, never a debit or a credit. `/admin/payments`
@@ -15,7 +16,9 @@ import type { InngestClient } from '../client';
 export function createRecordFailedPayment(client: InngestClient, db: Database) {
 	return client.createFunction(
 		{ id: 'record-failed-payment', retries: 4, triggers: { event: EVENTS.paymentFailed.name } },
-		async ({ event }) => {
+		async ({ event, runId, attempt }) => {
+			logRunContext('record-failed-payment', runId, attempt);
+
 			const parsed = EVENTS.paymentFailed.schema.safeParse(event.data);
 			if (!parsed.success) {
 				log.error('record_failed_payment_unparseable', { issues: parsed.error.issues });

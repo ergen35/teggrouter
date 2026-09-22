@@ -1,4 +1,5 @@
 import { Elysia } from 'elysia';
+import { evlog } from 'evlog/elysia';
 import type { Database } from './db';
 import type { Drivers } from './drivers';
 import type { Env } from './env';
@@ -47,6 +48,10 @@ export function createApp(deps: AppDeps) {
 	];
 
 	return new Elysia()
+		// First, so `log`/`useLogger()` exist in every route below (§8.8). `/health` and
+		// `/health/ready` are excluded — a compose healthcheck polls them every few seconds, and
+		// a "200 in 1ms" wide event repeated that often would drown out everything real.
+		.use(evlog({ exclude: ['/health', '/health/ready'] }))
 		.use(healthRoutes(deps.db))
 		.use(inngestRoutes(inngest, functions))
 		.use(litellmUsageRoutes(deps.env, inngest))

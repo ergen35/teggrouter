@@ -4,6 +4,7 @@ import type { Database } from '../../db';
 import type { Drivers } from '../../drivers';
 import { log } from '../../log';
 import type { InngestClient } from '../client';
+import { logRunContext } from '../logging';
 
 /**
  * `payment/succeeded` → credit the account, then tell the person. `applySuccessfulPurchase`
@@ -17,7 +18,9 @@ import type { InngestClient } from '../client';
 export function createProcessPayment(client: InngestClient, db: Database, drivers: Drivers) {
 	return client.createFunction(
 		{ id: 'process-payment', retries: 4, triggers: { event: EVENTS.paymentSucceeded.name } },
-		async ({ event }) => {
+		async ({ event, runId, attempt }) => {
+			logRunContext('process-payment', runId, attempt);
+
 			const parsed = EVENTS.paymentSucceeded.schema.safeParse(event.data);
 			if (!parsed.success) {
 				log.error('process_payment_unparseable', { issues: parsed.error.issues });

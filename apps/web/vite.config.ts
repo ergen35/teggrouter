@@ -6,6 +6,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { searchForWorkspaceRoot } from 'vite';
 import path from 'node:path';
 import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';
+import evlog from 'evlog/vite';
 // `import.meta.dirname` rather than `__dirname`: Vite 8 warns that the CJS global is
 // unsupported by the native config loader that becomes the default in a future major.
 const dirname = import.meta.dirname;
@@ -13,6 +14,12 @@ const dirname = import.meta.dirname;
 // More info at: https://storybook.js.org/docs/next/writing-tests/integrations/vitest-addon
 export default defineConfig({
 	plugins: [
+		// Auto-initializes the logger at compile time (no `initLogger()` call — Kit runs under
+		// Vite, unlike the ingestion service, which is Bun-only and calls it directly), and
+		// strips `log.debug()` calls from the production build. `sourceLocation: 'dev'` injects
+		// `file:line` into object-form log calls in development only, where a human is reading
+		// the terminal; a production wide event is read by its fields, not by hunting a line.
+		evlog({ service: 'web', sourceLocation: 'dev' }),
 		sveltekit({
 			compilerOptions: {
 				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.
@@ -39,7 +46,15 @@ export default defineConfig({
 		// because Bun links `file:` dependencies as symlinks pointing outside node_modules,
 		// but that inference stops holding once Bun switches the `file:` backend to copies
 		// (oven-sh/bun#40628), and the server would then try to import raw TypeScript.
-		noExternal: ['@teggrouter/db', '@teggrouter/shared']
+		//
+		// `evlog` for a different reason, measured: the `evlog/vite` plugin's auto-init works
+		// by injecting config through Vite's `define` hook into evlog's own module — a build-
+		// time source transform, which only ever runs on code Vite actually processes. Left
+		// externalised (the SSR default for a `node_modules` package), the built server just
+		// requires evlog straight from `node_modules` at runtime, the transform never having
+		// touched it — confirmed live: every wide event read back `service: "app"`, evlog's
+		// hardcoded default, not `"web"`.
+		noExternal: ['@teggrouter/db', '@teggrouter/shared', 'evlog']
 	},
 	server: {
 		fs: {
