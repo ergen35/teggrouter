@@ -1,8 +1,8 @@
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { emailDriver } from './index';
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
+import { emailDriver } from './email';
 
 /**
  * The local driver is what makes password reset buildable before Resend exists. Its contract is
@@ -33,7 +33,7 @@ describe('email driver selection', () => {
 
 describe('local email driver', () => {
 	it('writes the whole message where it can be read back', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
+		spyOn(console, 'info').mockImplementation(() => {});
 		const driver = emailDriver(undefined, undefined, dir);
 
 		await driver.send({
@@ -52,7 +52,7 @@ describe('local email driver', () => {
 	});
 
 	it('creates the directory it was pointed at', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
+		spyOn(console, 'info').mockImplementation(() => {});
 		const nested = join(dir, 'does', 'not', 'exist', 'yet');
 		const driver = emailDriver(undefined, undefined, nested);
 
@@ -64,7 +64,7 @@ describe('local email driver', () => {
 	// The filename is the part that ends up in a screenshot or a shell history; it does not need
 	// to carry anybody's address.
 	it('keeps the recipient out of the filename', async () => {
-		vi.spyOn(console, 'info').mockImplementation(() => {});
+		spyOn(console, 'info').mockImplementation(() => {});
 		const own = await mkdtemp(join(tmpdir(), 'teggrouter-mail-name-'));
 		const driver = emailDriver(undefined, undefined, own);
 

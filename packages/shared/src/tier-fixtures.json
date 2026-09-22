@@ -1,0 +1,19 @@
+{
+	"_comment": "Shared by pricing.spec.ts and litellm-proxy/test_tiers.py. The tier function exists twice — TypeScript for billing, Python for the proxy's balance hook — and these cases are what keeps the two honest. Editing a boundary on one side fails the other side's suite in the same push. Do not add cases here without running both.",
+	"tiers": [
+		{ "upTo": 10000, "credits": "3.5" },
+		{ "upTo": 100000, "credits": "16" },
+		{ "upTo": null, "credits": "125" }
+	],
+	"cases": [
+		{ "tokens": 0, "tier": 0, "why": "an empty request still falls in the first band" },
+		{ "tokens": 1, "tier": 0 },
+		{ "tokens": 9999, "tier": 0 },
+		{ "tokens": 10000, "tier": 0, "why": "the upper bound is INCLUSIVE — the 4.8x question" },
+		{ "tokens": 10001, "tier": 1 },
+		{ "tokens": 99999, "tier": 1 },
+		{ "tokens": 100000, "tier": 1, "why": "inclusive again, at the second boundary" },
+		{ "tokens": 100001, "tier": 2 },
+		{ "tokens": 5000000, "tier": 2, "why": "the last tier is open-ended" }
+	]
+}
