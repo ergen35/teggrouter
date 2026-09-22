@@ -35,6 +35,13 @@ const schema = z
 		LITELLM_DATABASE_URL: z.string().url(),
 
 		/**
+		 * Public URL of the web app — the only use is the `/credits/buy` link in the
+		 * low-balance email (§8.6). Required rather than optional: the alternative is a
+		 * transactional email with a broken link, which is worse than failing at boot.
+		 */
+		ORIGIN: z.string().url(),
+
+		/**
 		 * Bearer secret `custom_callbacks.py` presents on `/litellm/usage` and
 		 * `/litellm/alerts` — the same value as `.env.litellm`'s `INGESTION_USAGE_TOKEN`.
 		 * Compared with `timingSafeEqual`, never with `===` (§8.4).

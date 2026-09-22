@@ -277,6 +277,11 @@ class ProxyHandler(CustomLogger):
 
 		payload = {
 			"request_id": request_id,
+			# The upstream's own id (`resp_…`/`chatcmpl_…`/`msg_…`) — the same value the
+			# reconciliation cron finds in `LiteLLM_SpendLogs.request_id` (§3.6, §8.4:
+			# measured to hold the response id, never `litellm_call_id`). Kept for tracing
+			# only; `request_id` above is what dedupe and billing key on.
+			"response_id": parsed_response.get("id") if isinstance(parsed_response, dict) else None,
 			"model": slp.get("model_group") or kwargs.get("model"),
 			"user_id": metadata.get("user_api_key_user_id"),
 			"key_alias": metadata.get("user_api_key_alias"),

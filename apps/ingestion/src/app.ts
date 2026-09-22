@@ -3,11 +3,15 @@ import type { Database } from './db';
 import type { Drivers } from './drivers';
 import type { Env } from './env';
 import { createAlertOnFunctionFailure } from './inngest/functions/alert-on-function-failure';
+import { createCheckLowBalanceAndNotify } from './inngest/functions/check-low-balance-and-notify';
 import { createNotifySupportTelegram } from './inngest/functions/notify-support-telegram';
+import { createSyncUsageEvents } from './inngest/functions/sync-usage-events';
 import { createInngestClient } from './inngest/client';
 import type { LiteLlmDb } from './litellm-db';
 import { healthRoutes } from './routes/health';
 import { inngestRoutes } from './routes/inngest';
+import { litellmAlertsRoutes } from './routes/litellm-alerts';
+import { litellmUsageRoutes } from './routes/litellm-usage';
 
 export type AppDeps = {
 	env: Env;
@@ -28,10 +32,16 @@ export function createApp(deps: AppDeps) {
 	const inngest = createInngestClient(deps.env);
 	const functions = [
 		createAlertOnFunctionFailure(inngest, deps.drivers),
-		createNotifySupportTelegram(inngest, deps.drivers)
+		createNotifySupportTelegram(inngest, deps.drivers),
+		createSyncUsageEvents(inngest, deps.db, deps.drivers),
+		createCheckLowBalanceAndNotify(inngest, deps.db, deps.env, deps.drivers)
 	];
 
-	return new Elysia().use(healthRoutes(deps.db)).use(inngestRoutes(inngest, functions));
+	return new Elysia()
+		.use(healthRoutes(deps.db))
+		.use(inngestRoutes(inngest, functions))
+		.use(litellmUsageRoutes(deps.env, inngest))
+		.use(litellmAlertsRoutes(deps.env, deps.drivers));
 }
 
 export type App = ReturnType<typeof createApp>;
