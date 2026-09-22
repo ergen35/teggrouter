@@ -12,7 +12,8 @@ const ADMIN_ONLY = [
 	'/admin/payments',
 	'/admin/stats',
 	'/admin/announcements',
-	'/admin/system-messages'
+	'/admin/system-messages',
+	'/admin/billing'
 ];
 
 test('a moderator is refused every admin-only section', async ({ page }) => {
@@ -22,6 +23,16 @@ test('a moderator is refused every admin-only section', async ({ page }) => {
 		expect(response?.status(), `${path} should not be reachable`).toBe(404);
 		await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
 	}
+});
+
+test('the 404 for /admin/billing never leaks the word a moderator must never read', async ({
+	page
+}) => {
+	await page.goto('/admin/billing');
+	// schema/billing.ts: `cauris_per_usd` and `cost_tiers` are read only behind
+	// `requireAdminActor()`. A word this specific showing up anywhere on the refusal page,
+	// even in a stack trace rendered by mistake, would be the leak this guard exists to stop.
+	await expect(page.getByText('cauris', { exact: false })).toHaveCount(0);
 });
 
 test('a moderator reaches the queue, the catalogue and their own security page', async ({
@@ -44,7 +55,14 @@ test('the sidebar offers a moderator nothing they cannot open', async ({ page })
 
 	const nav = page.getByRole('navigation', { name: 'Admin sections' });
 	// Absent, not disabled: a greyed-out row advertises a capability they will never have.
-	for (const label of ['Users', 'Payments', 'Stats', 'Announcements', 'System messages']) {
+	for (const label of [
+		'Users',
+		'Payments',
+		'Stats',
+		'Announcements',
+		'System messages',
+		'Billing'
+	]) {
 		await expect(nav.getByRole('link', { name: label })).toHaveCount(0);
 	}
 	await expect(nav.getByRole('link', { name: 'Support' })).toBeVisible();

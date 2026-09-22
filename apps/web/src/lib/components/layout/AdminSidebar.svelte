@@ -5,6 +5,7 @@
 		LifeBuoy,
 		Megaphone,
 		Package,
+		Percent,
 		Radio,
 		Settings,
 		UserCog,
@@ -42,6 +43,7 @@
 			exact: false,
 			admin: true
 		},
+		{ href: '/admin/billing', label: 'Billing', icon: Percent, exact: false, admin: true },
 		{
 			href: '/admin/settings/security',
 			label: 'Security',
