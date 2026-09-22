@@ -139,6 +139,29 @@ cd litellm-proxy && python3 -m unittest test_tiers -v
 
 No container needed for this one — `tiers.py` has no dependency on `litellm` or `asyncpg`.
 
+```bash
+cd packages/shared && bun test
+cd packages/db && DATABASE_URL=postgresql://teggrouter:teggrouter@127.0.0.1:15432/teggrouter bun test
+```
+
+`apps/ingestion`'s own suite needs a **disposable database whose name ends in `_test`**
+(`test/setup.ts` refuses to run against anything else, `TEST_ALLOW_SHARED_DB=1` overrides it
+for a one-off run against the dev database — never in CI). It migrates that database itself
+on the first run, so an empty one is enough:
+
+```bash
+PGPASSWORD=teggrouter createdb -h 127.0.0.1 -p 15432 -U teggrouter teggrouter_test   # once
+cd apps/ingestion
+DATABASE_URL=postgresql://teggrouter:teggrouter@127.0.0.1:15432/teggrouter_test \
+LITELLM_DATABASE_URL=postgresql://teggrouter:teggrouter@127.0.0.1:15432/litellm \
+bun test
+```
+
+Every account it creates is prefixed `test-<runId>-` and torn down after the run; `msw`
+intercepts every outgoing `fetch` (`onUnhandledRequest: 'error'`), so a test that reaches a
+real provider or DodoPayments endpoint without a handler fails loudly instead of making the
+call.
+
 ## Troubleshooting
 
 - **`docker compose down` then `up` doesn't fix a stuck LiteLLM container**: `docker compose
