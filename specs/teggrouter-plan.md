@@ -428,7 +428,7 @@ apps/ingestion/
 ├── src/
 │   ├── index.ts                        # serveur Elysia : serve() Inngest, webhook DodoPayments, /health
 │   ├── env.ts                          # validation Zod de Bun.env (pas de $app/env hors Vite, §3)
-│   ├── inngest/                        # functions : sync-usage-events, send-purchase-confirmation,
+│   ├── inngest/                        # functions : sync-usage-events, process-payment, record-failed-payment,
 │   │                                   #   check-low-balance-and-notify, notify-support-telegram,
 │   │                                   #   check-provider-health (cron), reconcile-spend-logs
 │   └── db.ts                           # createDb(Bun.env.DATABASE_URL)
@@ -584,7 +584,7 @@ pour ce qui a été volontairement replié. Chaque composant de `ui/` est accomp
   laquelle un refus pour cause de débit s'affiche comme un mauvais mot de passe
 - **`legal/`** : `LegalPage` — gabarit commun aux cinq pages juridiques, porteur du bandeau
   « draft — not reviewed by counsel »
-- **`credits/`** : `BalanceCard`, `BalanceHistoryTable` (achats + ajustements unifiés)
+- **`credits/`** : `BalanceCard`, `BalanceHistoryTable` (achats + ajustements unifiés), `PurchaseStatusBanner` (Étape 3.5 — poll `getPurchaseStatus` après un retour de checkout Dodo, jusqu'à 60 s)
 - **`usage/`** : `UsageChart`, `UsageFilterBar`, `UsageSummary`, `UsageTable`
 - **`models/`** : `ModelDetail`, `ModelPricingTab`, `ModelUptimeTab`, `ModelPerformanceTab`,
   `ModelIntegrationTab`
@@ -875,17 +875,19 @@ aucun ne coûte une requête d'inférence.
 > cible du contrôle non.
 
 ### 8.2 DodoPayments — strictement un processeur de paiement
-Inchangé.
+Inchangé. **Construit (Étape 3.5)** : `dodoDriver.startCheckout` (`apps/web/src/lib/server/payments/index.ts`) n'appelle qu'un seul endpoint Dodo, `checkoutSessions.create` — `product_cart` (un produit par forfait, provisionné à la main, §8.7), `return_url`, et `metadata: { userId, packId }` seulement. Rien d'autre n'y transite : le webhook (§8.3, §8.4) résout crédits et prix depuis `packById()`, jamais depuis une valeur que la métadonnée se contente de renvoyer.
 
 ### 8.3 Inngest — événements
 **Construit (Étape 3.3)** : émis depuis SvelteKit — `support_ticket.created`/`support_message.created` (`openTicket`/`replyToTicket`, `apps/web/src/lib/remote/support.remote.ts`), `support_ticket.escalated` (`escalateTicket`, `admin-support.remote.ts`, seulement sur la transition qui pose réellement `escalated_at` — un second clic ne renvoie rien) — via `apps/web/src/lib/server/inngest/client.ts`, qui **attrape et journalise** plutôt que de laisser une panne du bus faire échouer l'action qui vient de committer. `credit_purchase.initiated`, qui figurait ici, **n'est pas émis** : rien ne le consomme, la vérité sur un achat arrive avec le webhook, pas avec l'intention de payer.
 
-À émettre depuis le service d'ingestion (Étape 3.4/3.5/3.6, pas encore construit) : `litellm/request.completed`, `payment/succeeded`, `payment/failed`, `credit_balance.low`, `provider/unhealthy`, `provider/recovered`.
+**Construit (Étape 3.4/3.5)** : `litellm/request.completed`, `credit_balance.low` émis depuis `sync-usage-events` ; `payment/succeeded`/`payment/failed` émis depuis `POST /webhooks/dodopayments` (`dodo-webhook.ts`) une fois la signature, l'enveloppe et l'accord montant/devise/pack vérifiés — jamais avant.
 
-Consommés côté service d'ingestion par des functions dédiées : synchronisation d'usage, confirmation d'achat, notification Telegram (`notify-support-telegram`, construite), alerte de solde bas.
+À émettre depuis le service d'ingestion (Étape 3.6, pas encore construit) : `provider/unhealthy`, `provider/recovered`.
+
+Consommés côté service d'ingestion par des functions dédiées : `sync-usage-events` (construite), `process-payment`/`record-failed-payment` (construites), notification Telegram (`notify-support-telegram`, construite), alerte de solde bas (`check-low-balance-and-notify`, construite).
 
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
-- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `check-provider-catalogue` (cron, ci-dessous).
+- `serve()` Inngest, toutes les functions : `sync-usage-events`, `process-payment`, `record-failed-payment`, `check-low-balance-and-notify`, `notify-support-telegram`, `alert-on-function-failure`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `check-provider-catalogue` (cron, ci-dessous).
 - **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale. **Mesuré (Étape 5bis, second passage)** : la colonne `request_id` de `LiteLLM_SpendLogs` porte l'id de la réponse amont, pas notre identifiant — la clé de diff correcte est `metadata->>'litellm_call_id'` (jsonb), confirmée identique à ce que le callback reçoit sur des requêtes réelles.
 - Webhook DodoPayments, intégration LiteLLM (usage), contrôle de disponibilité du fournisseur (§8.1ter — **pas** le `/health` de LiteLLM, qui coûte une requête d'inférence par modèle).
 - Seul service à écrire `usage_events`, `credit_purchases`, `provider_health_checks`, `provider_model_snapshots`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
@@ -905,9 +907,9 @@ Consommés côté service d'ingestion par des functions dédiées : synchronisat
 Inchangé.
 
 ### 8.6 Alerte de solde bas (90% consommé) & confirmation de recharge
-Dans la même transaction que le débit d'usage (§8.1bis), après mise à jour de `user_billing.balance`, le service d'ingestion vérifie si `balance <= 0.1 × last_purchase_credits` et si `low_balance_alert_sent_at` est `null`. **Si `last_purchase_credits` est `null`** — compte crédité uniquement par ajustement admin, sans achat — il n'y a pas de seuil et aucune alerte n'est envoyée. Sinon : event Inngest `credit_balance.low`, consommé par une function dédiée qui envoie l'e-mail via Resend et fixe `low_balance_alert_sent_at` (remis à `null` à chaque nouvel achat réussi). Par ailleurs, la function `send-purchase-confirmation` (déclenchée par `onPaymentSucceeded`) envoie l'e-mail de confirmation **et** insère une `user_notifications` (type `purchase_confirmation`) pour la cloche in-app.
+Dans la même transaction que le débit d'usage (§8.1bis), après mise à jour de `user_billing.balance`, le service d'ingestion vérifie si `balance <= 0.1 × last_purchase_credits` et si `low_balance_alert_sent_at` est `null`. **Si `last_purchase_credits` est `null`** — compte crédité uniquement par ajustement admin, sans achat — il n'y a pas de seuil et aucune alerte n'est envoyée. Sinon : event Inngest `credit_balance.low`, consommé par une function dédiée qui envoie l'e-mail via Resend et fixe `low_balance_alert_sent_at` (remis à `null` à chaque nouvel achat réussi). Par ailleurs, `process-payment` (déclenchée par `payment/succeeded`) envoie l'e-mail de confirmation **et** insère une `user_notifications` (type `purchase_confirmation`) pour la cloche in-app.
 
-**Construit (Étape 3.4)** : `sync-usage-events` calcule le franchissement du seuil dans le `RETURNING` de la requête qui débite (`sale >= 90%` ⇒ event envoyé sur **chaque** débit tant que le solde reste bas — délibérément non filtré côté envoi). C'est `check-low-balance-and-notify` qui garantit l'unicité, et par **claim avant envoi**, pas l'inverse : `UPDATE user_billing SET low_balance_alert_sent_at = now() WHERE user_id = … AND low_balance_alert_sent_at IS NULL RETURNING`, zéro ligne ⇒ un autre passage a déjà réclamé l'alerte, celui-ci s'arrête avant de lire l'adresse ou d'appeler le driver mail. `send-purchase-confirmation` reste à construire (Étape 3.5).
+**Construit (Étape 3.4/3.5)** : `sync-usage-events` calcule le franchissement du seuil dans le `RETURNING` de la requête qui débite (`sale >= 90%` ⇒ event envoyé sur **chaque** débit tant que le solde reste bas — délibérément non filtré côté envoi). C'est `check-low-balance-and-notify` qui garantit l'unicité, et par **claim avant envoi**, pas l'inverse : `UPDATE user_billing SET low_balance_alert_sent_at = now() WHERE user_id = … AND low_balance_alert_sent_at IS NULL RETURNING`, zéro ligne ⇒ un autre passage a déjà réclamé l'alerte, celui-ci s'arrête avant de lire l'adresse ou d'appeler le driver mail. `process-payment` fait le pendant côté achat : `applySuccessfulPurchase` d'abord (`@teggrouter/db`, partagée avec le driver local du web — `applied: false` ⇒ tout ce qui suit s'arrête, webhook redélivré ou perdant une course), puis le reçu (Resend, adresse lue dans `user`, jamais dans les métadonnées du paiement) et la notification cloche, celle-ci sous sa propre garde `WHERE NOT EXISTS`.
 
 > **Décision** : le seuil se calcule sur les crédits du **dernier achat réussi**, pas sur le cumul à vie — cohérent avec la remise à `null` de `low_balance_alert_sent_at` à chaque recharge, qui indique que l'alerte est pensée par cycle de recharge. Avec un cumul à vie, un utilisateur ayant rechargé plusieurs fois recevrait l'alerte bien avant d'avoir consommé 90% de ce qu'il lui reste réellement de disponible (ex. dix recharges de 25$ → alerte à 8 000 crédits restants, soit un forfait entier).
 
@@ -1010,7 +1012,7 @@ Deux mécanismes distincts, parce que `$app/env/*` n'existe que dans un process 
 
 Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app de démarrer.
 
-⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que dix-sept — celles dont la fonctionnalité existe, `INNGEST_DEV`/`INNGEST_EVENT_KEY` depuis l'Étape 3.3. Les autres (`DODO_PAYMENTS_ENVIRONMENT`, `DODO_PAYMENTS_RETURN_URL`, `EVLOG_DRAIN_PATH`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
+⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que vingt-et-une — celles dont la fonctionnalité existe : `INNGEST_DEV`/`INNGEST_EVENT_KEY` depuis l'Étape 3.3, `DODO_PAYMENTS_ENVIRONMENT`/`DODO_PRODUCT_ID_STARTER`/`DODO_PRODUCT_ID_STANDARD`/`DODO_PRODUCT_ID_SCALE` depuis l'Étape 3.5. Les autres (`EVLOG_DRAIN_PATH`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DODO_PAYMENTS_RETURN_URL`, qui figurait ici, **n'existe pas** : le retour de checkout est construit depuis `ORIGIN`, déjà requise pour tout le reste — une variable de plus pour la même valeur aurait été une source de désaccord, pas une clarté. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
 
 | Variable | Portée | Note |
 |---|---|---|
@@ -1020,8 +1022,8 @@ Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app 
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | privées | OAuth utilisateur |
 | `LITELLM_ADMIN_BASE_URL` / `LITELLM_ADMIN_API_KEY` | privées | Provisioning des clés virtuelles |
 | `DODO_PAYMENTS_API_KEY` | privée | Création du checkout |
-| `DODO_PAYMENTS_ENVIRONMENT` | privée | `test_mode` / `live_mode` |
-| `DODO_PAYMENTS_RETURN_URL` | privée | Retour après paiement |
+| `DODO_PAYMENTS_ENVIRONMENT` | privée | `test_mode` / `live_mode`, défaut `test_mode` |
+| `DODO_PRODUCT_ID_STARTER` / `_STANDARD` / `_SCALE` | privées | Un produit Dodo par forfait (§8.7) — requis dès que `DODO_PAYMENTS_API_KEY` l'est |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` | privées | URLs présignées des pièces jointes support |
 | `RESEND_API_KEY` | privée | Uniquement le reset de mot de passe staff côté web. **Absente ⇒ driver local** : le message est écrit dans un fichier au lieu d'être envoyé (§6.1) |
 | `EMAIL_FROM` | privée | Expéditeur des e-mails. Sans elle, un reset part sans adresse d'envoi valide |
@@ -1229,8 +1231,8 @@ suivre.
 
 ## Étape 6 — Service d'ingestion (ElysiaJS + Bun), socle
 1. Init Elysia + Bun, `evlog/elysia`.
-2. `serve()` Inngest : `sync-usage-events`, `send-purchase-confirmation`.
-3. Webhook DodoPayments, traitement `onPaymentSucceeded`/`onPaymentFailed`.
+2. `serve()` Inngest : `sync-usage-events`, `process-payment`, `record-failed-payment`.
+3. `POST /webhooks/dodopayments` : vérifie signature + enveloppe + accord montant/devise/pack, puis émet `payment/succeeded`/`payment/failed` — ne débite jamais en ligne.
 4. **Calcul de la tranche et débit** (§8.1bis) : assiette `input + output + Σ tool_usage`, lue depuis le payload brut et non depuis l'objet normalisé par LiteLLM ; débit sur `status in ('success', 'incomplete')` seulement ; `pricing_id` renseigné ; alerte si le `total_tokens` du fournisseur diverge de `input + output`.
 5. Cron `check-provider-health` → `provider_health_checks`, et `reconcile-spend-logs` contre la base LiteLLM (§8.1ter, §8.4). **Aucune sonde par modèle** : l'uptime se dérive de `usage_events`.
 

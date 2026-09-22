@@ -75,3 +75,36 @@ export async function applySuccessfulPurchase(
 		return { applied: true, purchaseId: inserted[0].id };
 	});
 }
+
+export type FailedPurchaseInput = {
+	/** `null` when the webhook's metadata never named an account (§3.5) — the row is still
+	 * worth keeping, already filtered out of `/admin/payments`, and is what answers a "I
+	 * paid and got nothing" ticket even when nothing else identifies the payer. */
+	userId: string | null;
+	dodoPaymentId: string;
+	amountCents: number;
+	/** The pack's *nominal* credit value — never granted, but `credit_purchases_credits_positive_check`
+	 * requires a positive number here regardless of outcome, and `getBalanceHistory` reads it
+	 * to show what a "Purchase (failed)" row would have been worth. */
+	credits: string;
+};
+
+/**
+ * Records a failed or cancelled payment. Never touches `user_billing` — nothing was paid, so
+ * nothing is credited. `ON CONFLICT DO NOTHING`: a redelivery of the same failure writes
+ * nothing twice, and — the one case worth naming — a `succeeded` row for the same
+ * `dodo_payment_id` that arrived first (out-of-order delivery, §3.5) is never overwritten by
+ * a `failed` one that shows up after it.
+ */
+export async function recordFailedPayment(database: Database, input: FailedPurchaseInput): Promise<void> {
+	await database
+		.insert(creditPurchases)
+		.values({
+			userId: input.userId,
+			dodoPaymentId: input.dodoPaymentId,
+			amountCents: input.amountCents,
+			creditsGranted: input.credits,
+			status: 'failed'
+		})
+		.onConflictDoNothing({ target: creditPurchases.dodoPaymentId });
+}

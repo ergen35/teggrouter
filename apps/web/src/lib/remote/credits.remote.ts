@@ -1,7 +1,8 @@
 import { error } from '@sveltejs/kit';
 import { query } from '$app/server';
 import { getRequestEvent } from '$app/server';
-import { creditAdjustments, creditPurchases, desc, eq, userBilling } from '@teggrouter/db';
+import { z } from 'zod';
+import { and, creditAdjustments, creditPurchases, desc, eq, gt, userBilling } from '@teggrouter/db';
 import { db } from '#lib/server/db';
 
 /** Remote functions run outside the route's guards, so each one re-establishes who is asking. */
@@ -105,3 +106,41 @@ export const getBalanceHistory = query(async (): Promise<Movement[]> => {
 
 	return movements.sort((a, b) => b.at.getTime() - a.at.getTime()).slice(0, 100);
 });
+
+export type PurchaseStatus = 'credited' | 'failed' | 'pending';
+
+/**
+ * Polled by the `/credits` return page after a DodoPayments checkout (§3.5) — the webhook
+ * that actually credits the account arrives on its own schedule, seconds after the browser
+ * does. `since` (a client-supplied epoch ms, stamped by `initiatePurchase` right before
+ * building the checkout session) is what tells *this* purchase apart from an older one
+ * already in the account's history; a 5-second grace window absorbs ordinary clock drift
+ * between this server and Postgres's own `now()`, which is what stamps `created_at`.
+ *
+ * `'pending'` covers both "no row yet" and a `credit_purchases.status` this type does not
+ * otherwise name — the row can only ever be `succeeded` or `failed` once written, so nothing
+ * else reaches here in practice.
+ */
+export const getPurchaseStatus = query(
+	z.number().int().positive(),
+	async (since): Promise<PurchaseStatus> => {
+		const userId = requireUserId();
+
+		const [row] = await db
+			.select({ status: creditPurchases.status })
+			.from(creditPurchases)
+			.where(
+				and(
+					eq(creditPurchases.userId, userId),
+					gt(creditPurchases.createdAt, new Date(since - 5000))
+				)
+			)
+			.orderBy(desc(creditPurchases.createdAt))
+			.limit(1);
+
+		if (!row) return 'pending';
+		if (row.status === 'succeeded') return 'credited';
+		if (row.status === 'failed') return 'failed';
+		return 'pending';
+	}
+);
