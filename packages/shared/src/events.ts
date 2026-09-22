@@ -57,7 +57,13 @@ export const requestCompletedData = z.object({
 	response_id: z.string().min(1).nullable(),
 	/** The client-facing model name, which is our `models.slug`. */
 	model: z.string().min(1),
-	user_id: z.string().min(1),
+	/**
+	 * `null` when LiteLLM's own metadata never carried it — an old key minted before
+	 * `/key/generate` was made to pass `user_id`, say. Advisory either way: the ingestion
+	 * resolves the account it actually bills from `litellm_keys.user_id`, looked up by
+	 * `key_alias`, and alerts rather than trusts this field on a disagreement (§3.4).
+	 */
+	user_id: z.string().min(1).nullable(),
 	key_alias: keyAlias,
 	status: z.enum(USAGE_STATUSES),
 	/** `null` on an error or timeout that never produced counters. */
@@ -78,7 +84,20 @@ export const requestCompletedData = z.object({
 	 * False when the row came from LiteLLM's spend logs, which are post-normalisation and
 	 * cannot express tool usage. Such a request may be under-billed and says so.
 	 */
-	tool_usage_known: z.boolean()
+	tool_usage_known: z.boolean(),
+	/**
+	 * Set only on `status: 'error' | 'timeout'`. Deliberately not `error_str` — that field
+	 * can carry prompt text back from certain provider error bodies (§8.7). Not persisted to
+	 * `usage_events`, which has no column for it; logged by `sync-usage-events` so a failure
+	 * class is not silently discarded, the one place this callback's diagnostic detail can
+	 * still reach a human.
+	 */
+	error: z
+		.object({
+			class: z.string().nullable(),
+			status_code: z.union([z.string(), z.number()]).nullable()
+		})
+		.nullable()
 });
 
 /* -------------------------------------------------------------------------- */
