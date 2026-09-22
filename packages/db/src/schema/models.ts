@@ -137,6 +137,25 @@ export const providerHealthChecks = pgTable(
 	(t) => [index('provider_health_checks_checked_idx').on(t.checkedAt.desc())]
 );
 
+/**
+ * One row per `check-provider-catalogue` tick (§3.6, cron every 3 days) — never written on a
+ * change only, since the volume is tiny (~120 rows/year) and an unbroken series is simpler to
+ * read than one with gaps to explain. `model_ids` is the provider's own codes, filtered to
+ * `capabilities` containing `responses` — the text models this document sells, not the
+ * image/video/tts/stt/embedding entries the same endpoint also lists. Comparing the latest
+ * row against the one before it is what raises an alert naming exactly what changed; this
+ * table never feeds `models` directly; a real new model is still a human decision.
+ */
+export const providerModelSnapshots = pgTable(
+	'provider_model_snapshots',
+	{
+		id: bigserial('id', { mode: 'bigint' }).primaryKey(),
+		checkedAt: tstz('checked_at').defaultNow().notNull(),
+		modelIds: jsonb('model_ids').$type<string[]>().notNull()
+	},
+	(t) => [index('provider_model_snapshots_checked_idx').on(t.checkedAt.desc())]
+);
+
 export const modelsRelations = relations(models, ({ one, many }) => ({
 	doc: one(modelDocs, { fields: [models.slug], references: [modelDocs.modelSlug] }),
 	healthChecks: many(modelHealthChecks)
