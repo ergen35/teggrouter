@@ -1,0 +1,75 @@
+# LiteLLM proxy configuration. The provider's identity lives only in the two environment
+# variables below (§8.1ter) — never write PROVIDER_API_BASE or a real key into this file.
+#
+# Working hypothesis, to be corrected by the Q1 measurement (litellm-proxy/README.md): one
+# OpenAI-compatible upstream serves all five families through `openai/<slug>`. If a family
+# fails on `/v1/responses` under that hypothesis, its `litellm_params` gets
+# `use_chat_completions_api: true`; if a family turns out to be served natively (Anthropic-style
+# for `claude`), its `model` prefix changes to `anthropic/<slug>` instead. Either correction is
+# per-model, not a rewrite of this file's shape.
+model_list:
+  - model_name: claude-opus-5
+    litellm_params:
+      model: openai/claude-opus-5
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+  - model_name: claude-sonnet-5
+    litellm_params:
+      model: openai/claude-sonnet-5
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+  - model_name: gpt-5-6-terra
+    litellm_params:
+      model: openai/gpt-5-6-terra
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+  - model_name: gpt-5-6-mini
+    litellm_params:
+      model: openai/gpt-5-6-mini
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+  - model_name: deepseek-v4
+    litellm_params:
+      model: openai/deepseek-v4
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+  - model_name: qwen-3-max
+    litellm_params:
+      model: openai/qwen-3-max
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+  - model_name: glm-5
+    litellm_params:
+      model: openai/glm-5
+      api_base: os.environ/PROVIDER_API_BASE
+      api_key: os.environ/PROVIDER_API_KEY
+
+litellm_settings:
+  callbacks: custom_callbacks.proxy_handler_instance
+  # §8.7: no prompt or response content is ever retained. This is the proxy-side half of that
+  # guarantee; the other half is that custom_callbacks.py never logs `original_response`.
+  turn_off_message_logging: true
+  redact_messages_in_exceptions: true
+  # Editors send parameters an upstream may not accept; refusing the whole request over one
+  # unknown field would turn a client quirk into an outage.
+  drop_params: true
+  # The 6000s default is not a timeout in any practical sense — a hung request would hold a
+  # connection for an hour and a half before LiteLLM gave up on it.
+  request_timeout: 600
+  json_logs: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # LiteLLM's own database — distinct from the one drizzle-kit governs (§2). Prisma runs its
+  # own migrations against it on boot.
+  database_url: os.environ/LITELLM_PROXY_DATABASE_URL
+  # This file is the catalogue; nothing is added to it from the admin UI or API.
+  store_model_in_db: false
+  # The reconciliation cron (§8.4 `reconcile-spend-logs`) reads this table directly.
+  disable_spend_logs: false
+  # LiteLLM_ErrorLogs persists request bodies on failure — exactly the content §8.7 promises is
+  # never written anywhere.
+  disable_error_logs: true
+  # Same posture as the balance hook itself (custom_callbacks.py): if spend cannot be recorded,
+  # inference is not given away for free just because the ledger is unavailable.
+  allow_requests_on_db_unavailable: false
