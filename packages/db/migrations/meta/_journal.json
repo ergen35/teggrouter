@@ -29,6 +29,13 @@
       "when": 1790068769278,
       "tag": "0003_billing_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1790096924374,
+      "tag": "0004_provider_model_snapshots",
+      "breakpoints": true
     }
   ]
 }

@@ -4,8 +4,11 @@ import type { Drivers } from './drivers';
 import type { Env } from './env';
 import { createAlertOnFunctionFailure } from './inngest/functions/alert-on-function-failure';
 import { createCheckLowBalanceAndNotify } from './inngest/functions/check-low-balance-and-notify';
+import { createCheckProviderCatalogue } from './inngest/functions/check-provider-catalogue';
+import { createCheckProviderHealth } from './inngest/functions/check-provider-health';
 import { createNotifySupportTelegram } from './inngest/functions/notify-support-telegram';
 import { createProcessPayment } from './inngest/functions/process-payment';
+import { createReconcileSpendLogs, createReconcileSpendLogsNightly } from './inngest/functions/reconcile-spend-logs';
 import { createRecordFailedPayment } from './inngest/functions/record-failed-payment';
 import { createSyncUsageEvents } from './inngest/functions/sync-usage-events';
 import { createInngestClient } from './inngest/client';
@@ -19,9 +22,6 @@ import { litellmUsageRoutes } from './routes/litellm-usage';
 export type AppDeps = {
 	env: Env;
 	db: Database;
-	/** Unused by any route yet — `reconcile-spend-logs` (Étape 3.6) is its first consumer.
-	 * Threaded through from the start so that function's tests can inject a fake one the same
-	 * way every other dependency here is injected, rather than reaching for a module mock. */
 	litellmDb: LiteLlmDb;
 	drivers: Drivers;
 };
@@ -39,7 +39,11 @@ export function createApp(deps: AppDeps) {
 		createSyncUsageEvents(inngest, deps.db, deps.drivers),
 		createCheckLowBalanceAndNotify(inngest, deps.db, deps.env, deps.drivers),
 		createProcessPayment(inngest, deps.db, deps.drivers),
-		createRecordFailedPayment(inngest, deps.db)
+		createRecordFailedPayment(inngest, deps.db),
+		createCheckProviderHealth(inngest, deps.db, deps.env),
+		createReconcileSpendLogs(inngest, deps.db, deps.litellmDb, deps.drivers),
+		createReconcileSpendLogsNightly(inngest, deps.db, deps.litellmDb, deps.drivers),
+		createCheckProviderCatalogue(inngest, deps.db, deps.env, deps.drivers)
 	];
 
 	return new Elysia()

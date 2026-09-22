@@ -68,6 +68,18 @@ const schema = z
 		 */
 		PROVIDER_HEALTH_URL: z.string().url().optional(),
 
+		/**
+		 * The provider's own API, called directly by `check-provider-catalogue` (§3.6) —
+		 * **not** through LiteLLM, which only ever reflects `config.yaml`. The same value as
+		 * `.env.litellm`'s `PROVIDER_API_BASE`, duplicated into this service's own env rather
+		 * than shared across the two gitignored files. **Never logged, never included in an
+		 * alert body** — same rule as `PROVIDER_HEALTH_URL`. Model ids, unlike the URL, are
+		 * not provider-identifying (§8.1ter) and do appear in the catalogue-diff alert.
+		 */
+		PROVIDER_API_BASE: z.string().url().optional(),
+		/** The provider's own API key, read-only use against `/models`. Never logged. */
+		PROVIDER_API_KEY: z.string().min(1).optional(),
+
 		RESEND_API_KEY: z.string().min(1).optional(),
 		EMAIL_FROM: z.string().min(1).optional(),
 		LOCAL_MAIL_DIR: z.string().min(1).default('.mail'),
