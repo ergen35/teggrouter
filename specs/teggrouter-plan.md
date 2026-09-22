@@ -939,6 +939,41 @@ Le fournisseur amont, lui, conserve de son côté (`"store": true`, `prompt_cach
 - **Drain** (destination des logs) : `evlog/fs` (fichier local) — décision actée (§3, §12), pas de dépendance externe supplémentaire sur le VPS. Un adaptateur self-hosted plus complet (Loki, ClickHouse) ou cloud (Axiom, Better Stack) reste une évolution possible si un vrai stack d'observabilité est mis en place plus tard.
 - Ne sert **pas** à loguer le contenu des prompts/réponses (§8.7) — seulement les événements applicatifs (requêtes, erreurs, latences, contexte métier léger).
 
+**Construit (Étape 6).** `evlog@2.29.0`, `evlog/vite` dans `vite.config.ts` (`{ service: 'web',
+sourceLocation: 'dev' }` — initialise le logger à la compilation, retire `log.debug()` du build
+de production ; l'ingestion est Bun seul, donc `initLogger({ env: { service: 'ingestion' },
+drain: createFsDrain(...) } )` explicite dans `index.ts`). `hooks.server.ts` :
+`sequence(evlogHandle, handleAuth)`, `handleAuth` pose `event.locals.log.set({ user: { id,
+role } })` — jamais l'e-mail. `EVLOG_DRAIN_PATH` (`src/env.ts`, défaut `.evlog/logs`) pointe
+`createFsDrain({ dir, maxFiles: 30, maxSizePerFile: 50 MB })`, la seule rotation qui existe (pas
+de logrotate, §12).
+
+⚠️ **Les types de `handleError` avaient bien divergé, mesuré via `bun run check`** — pas
+seulement l'emplacement d'import du plan initial. Kit 3 façonne l'argument de `HandleServerError`
+en union discriminée (`CaughtError<Issue>`), dont `status`/`message` n'existent que sur certaines
+variantes ; le type d'`evlog/sveltekit`'s `handleError` les exige tous deux, sans condition. Pas
+un cast : `handleError` construit l'objet attendu explicitement (`{ error, event, status:
+status ?? 500, message: error instanceof Error ? error.message : String(error) }`) avant de
+l'appeler, pour qu'une vraie erreur atteigne quand même le wide event sur la variante qui ne
+porte ni l'un ni l'autre. Le court-circuit 404 reste au-dessus, avant tout appel à evlog — une
+404 est un fait sur la requête, pas une panne — et le `console.error` d'origine a disparu.
+
+**Ingestion — enrichissement Inngest.** Chaque étape Inngest (déclenchée par événement ou par
+cron) arrive comme un `POST /api/inngest` ordinaire, donc `evlog/elysia` lui a déjà ouvert un
+wide event avant que le handler de la fonction ne tourne — sans rien de plus, les dix fonctions
+se liraient comme un `POST /api/inngest 200` indistinct les unes des autres.
+`inngest/logging.ts::logRunContext(fnId, runId, attempt)` appelle `useLogger().set({ inngest:
+{ fn, runId, attempt } })`, en tête de chaque handler (`runId`/`attempt` ajoutés à la
+déstructuration déjà là). Enveloppé dans un `try/catch` plutôt que supposé toujours actif :
+`@inngest/test`'s `InngestTestEngine` invoque le handler directement, sans requête HTTP et donc
+sans contexte de logger actif — mesuré en lançant la suite `apps/ingestion` (9/9 passent), qui
+n'appelle jamais `initLogger()` et voit quand même les logs `log.*` fonctionner (evlog s'auto-
+initialise en retard avec ses défauts).
+
+`log.ts` (ingestion) garde exactement la même signature d'appel (`log.info(event, fields)`)
+promise par son commentaire de placeholder — seul son intérieur change, pour déléguer à `log`
+d'`evlog`.
+
 ### 8.9 Notifications staff — Telegram
 **Construit (Étape 3.3)** : une Inngest function (`notify-support-telegram`, `apps/ingestion/src/inngest/functions/notify-support-telegram.ts`), trois triggers — `support_ticket.created`, `support_message.created`, `support_ticket.escalated` — et envoie un message via `POST https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage` vers `TELEGRAM_STAFF_CHAT_ID` (un groupe ou canal Telegram partagé par le staff). Pas de SDK nécessaire, un simple appel HTTP suffit. **Texte brut, sans `parse_mode`** : `subject` et `body_preview` viennent de l'utilisateur, et les interpréter comme Markdown/HTML les traiterait comme des instructions de mise en forme plutôt que comme du contenu.
 
@@ -1024,7 +1059,7 @@ Deux mécanismes distincts, parce que `$app/env/*` n'existe que dans un process 
 
 Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app de démarrer.
 
-⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que vingt-et-une — celles dont la fonctionnalité existe : `INNGEST_DEV`/`INNGEST_EVENT_KEY` depuis l'Étape 3.3, `DODO_PAYMENTS_ENVIRONMENT`/`DODO_PRODUCT_ID_STARTER`/`DODO_PRODUCT_ID_STANDARD`/`DODO_PRODUCT_ID_SCALE` depuis l'Étape 3.5. Les autres (`EVLOG_DRAIN_PATH`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DODO_PAYMENTS_RETURN_URL`, qui figurait ici, **n'existe pas** : le retour de checkout est construit depuis `ORIGIN`, déjà requise pour tout le reste — une variable de plus pour la même valeur aurait été une source de désaccord, pas une clarté. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
+⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que vingt-deux — celles dont la fonctionnalité existe : `INNGEST_DEV`/`INNGEST_EVENT_KEY` depuis l'Étape 3.3, `DODO_PAYMENTS_ENVIRONMENT`/`DODO_PRODUCT_ID_STARTER`/`DODO_PRODUCT_ID_STANDARD`/`DODO_PRODUCT_ID_SCALE` depuis l'Étape 3.5, `EVLOG_DRAIN_PATH` depuis l'Étape 6. Les autres (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DODO_PAYMENTS_RETURN_URL`, qui figurait ici, **n'existe pas** : le retour de checkout est construit depuis `ORIGIN`, déjà requise pour tout le reste — une variable de plus pour la même valeur aurait été une source de désaccord, pas une clarté. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
 
 | Variable | Portée | Note |
 |---|---|---|
@@ -1044,7 +1079,7 @@ Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app 
 | `INNGEST_DEV` | privée | `"1"` envoie les events vers un `inngest dev` local (non signé) au lieu d'Inngest Cloud. Lue comme une chaîne littérale, jamais coercée — `"false"` ne doit pas évaluer vrai |
 | `INNGEST_EVENT_KEY` | privée | Émission d'events (`inngest.send()`). **Pas de clé de signature côté web** : cette app n'exécute jamais de function (`serve()` n'y tourne pas), donc rien n'a de requête entrante à vérifier — à la différence de l'ingestion (§11 ci-dessous), qui en a besoin des deux |
 | `ADMIN_TOTP_ISSUER` | privée | Libellé affiché dans l'app d'authentification. Défaut `teggrouter`. À distinguer par environnement : le staff enrôle la 2FA sur recette **et** sur production, et deux entrées portant le même libellé mènent à saisir le code du mauvais environnement sans pouvoir le savoir |
-| `EVLOG_DRAIN_PATH` | privée | Fichier local du drain evlog |
+| `EVLOG_DRAIN_PATH` | privée | Répertoire du drain fichier evlog (`createFsDrain`), NDJSON un fichier par jour, `maxFiles: 30`, `maxSizePerFile: 50 Mo`. Défaut `.evlog/logs`, relatif au répertoire de travail du process — une valeur suffit en dev, un déploiement la pointe vers un chemin monté et persistant |
 | `DB_MIGRATIONS_DIR` | privée, **production uniquement** | Dossier où le déploiement a copié `packages/db/migrations`. Lue via `process.env` dans `packages/db`, hors du mécanisme `$app/env` — voir §12 |
 | `API_BASE_URL` | **publique** | L'URL de l'API, affichée dans les guides d'intégration, sur chaque fiche modèle et sur `/api-keys` — remplace `PUBLIC_API_BASE_URL`. **La seule variable publique du dépôt**, donc le seul usage de `$app/env/public` — lu par les guides d'intégration et leur index, la fiche modèle, le tableau de bord et `/api-keys`. Défaut `https://api.teggrouter.com/v1`. Le gabarit de fiche modèle de `admin-models.remote.ts` la **copie dans `model_docs.content_md`** : une fiche créée fige l'URL en base, et la corriger plus tard dans le code ne réparera pas les lignes déjà écrites |
 

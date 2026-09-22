@@ -2,6 +2,7 @@ import { EVENTS } from '@teggrouter/shared';
 import type { Drivers } from '../../drivers';
 import { log } from '../../log';
 import type { InngestClient } from '../client';
+import { logRunContext } from '../logging';
 
 /**
  * The three support events §3.3 wires from the web app: a ticket opened, a customer reply,
@@ -30,7 +31,9 @@ export function createNotifySupportTelegram(client: InngestClient, drivers: Driv
 				{ event: EVENTS.supportTicketEscalated.name }
 			]
 		},
-		async ({ event }) => {
+		async ({ event, runId, attempt }) => {
+			logRunContext('notify-support-telegram', runId, attempt);
+
 			let text: string;
 
 			switch (event.name) {

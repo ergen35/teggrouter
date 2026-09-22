@@ -109,5 +109,10 @@ export const variables = defineEnvVars({
 		description:
 			'Inngest Cloud event key, used to send events (this app never runs a function, so it has no need of a signing key). Optional: without it and without INNGEST_DEV, `emit()` logs and drops every event rather than throwing — a ticket must not fail to open because the bus is down.',
 		schema: z.string().min(1).optional()
+	},
+	EVLOG_DRAIN_PATH: {
+		description:
+			"Directory the evlog file-system drain writes NDJSON wide events to. Defaulted to evlog's own default (`.evlog/logs`, relative to the process working directory) so local dev needs nothing set; a deployment points this at a bind-mounted, persistent path instead.",
+		schema: z.string().min(1).default('.evlog/logs')
 	}
 });
