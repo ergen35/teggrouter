@@ -2,6 +2,7 @@
 	import { page } from '$app/state';
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import ModelDocEditor from '#lib/components/admin/ModelDocEditor.svelte';
+	import ModelSurfacesEditForm from '#lib/components/admin/ModelSurfacesEditForm.svelte';
 	import PricingNoteEditForm from '#lib/components/admin/PricingNoteEditForm.svelte';
 	import ReferenceDocsEditForm from '#lib/components/admin/ReferenceDocsEditForm.svelte';
 	import { getModelEditor } from '#lib/remote/admin-models.remote';
@@ -54,6 +55,15 @@
 	<section>
 		<h2>Description</h2>
 		<ModelDocEditor slug={editor.slug} {...editor.doc} />
+	</section>
+
+	<section>
+		<h2>Family &amp; API surfaces</h2>
+		<ModelSurfacesEditForm
+			slug={editor.slug}
+			family={editor.family}
+			apiSurfaces={editor.apiSurfaces}
+		/>
 	</section>
 
 	<section>

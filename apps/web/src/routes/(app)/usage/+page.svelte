@@ -24,8 +24,8 @@
 <h1>Usage</h1>
 
 <p class="lede">
-	Every request made with one of your keys, and what it cost. Figures here come from the provider's
-	own accounting — teggrouter does not estimate a price per token.
+	Every request made with one of your keys, and what it cost against the teggrouter tier grid —
+	<a href="/pricing">see how a request is priced</a>.
 </p>
 
 <svelte:boundary>

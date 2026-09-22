@@ -20,9 +20,11 @@ The web app is not where the product is used. It is where an account is created,
 
 ## Positioning
 
-Billing is strictly pass-through. teggrouter charges what the upstream provider reports as consumed and computes no cost of its own — not per token, not per tier. Margin lives entirely in the price of a credit pack, never in a metering formula.
+Billing is priced by tier, computed locally — never per token, never a pass-through of a provider-reported amount. Every request is billed on its total tokens (input plus output, tool calls included) against a published grid of tiers: a request under 10,000 tokens costs one fixed price, one between 10,000 and 100,000 costs another, and a request over 100,000 costs a third. There is no field to read off the provider for "what this cost" — the number is ours, published, and the same for every request that lands in a tier.
 
-A competitor can copy the price. It cannot copy the claim that the meter is not ours to tune.
+The tier is the pitch: a 90,000-token agentic request costs exactly what a 15,000-token one costs, the opposite of per-token pricing, where a large context is punished. That is a real advantage for agentic tools that spend big contexts, and a real limit stated plainly: the floor price of any request makes teggrouter structurally uncompetitive for inline, per-keystroke completion — the integration guides steer toward agentic tools accordingly.
+
+Margin is kept under 50%, often less, by policy rather than maximized, and it is visible where it is set: an admin can retune the sale grid at any time, and when a tier's price actually changes, every affected account is notified — no grandfathering a reprice onto credits already held.
 
 ## Operating Context
 
@@ -34,17 +36,17 @@ A competitor can copy the price. It cannot copy the claim that the meter is not 
 
 ## Capabilities and Constraints
 
-- Credits are prepaid and divisible — a single request can cost 0.15 credit. Stored as exact decimals, never floats.
-- Three packs: $25 to 6 500 credits, $60 to 18 000, $100 to 33 000. There is no single published rate per dollar; the packs are the price list.
+- Credits are prepaid and divisible — a request in the cheapest tier costs 3.5 credits. Stored as exact decimals, never floats.
+- Three packs: $25 to 8,000 credits, $60 to 20,000, $100 to 34,000 — 320 / 333 / 340 credits per dollar. That rate is published (it must keep increasing with pack size, and does); the tier grid, not a single per-token number, is still what decides what a request costs.
 - **No refunds, for any reason.** Deleting an account forfeits any remaining credits.
 - Single upstream provider, no fallback. If it goes down the platform goes to maintenance. Accepted consequence.
-- **Usage is not metered today.** The provider does not yet report consumption, so no request is currently debited. A known temporary state, not a feature.
+- **Usage is metered live.** The proxy meters total tokens per request; the request is billed against whichever tier grid is in force at the time (an admin-tunable, append-only pricing history at `/admin/billing`). A successful request that gets truncated (`incomplete`) is billed exactly like a completed one.
 - Payments run through DodoPayments, used strictly as a card processor — it holds no credit or usage logic.
-- Prompts and responses are archived for 90 days for abuse investigation and support, then deleted. They are **never** used to train models.
+- **Prompts and responses are never logged or stored anywhere in the pipeline** — not by the proxy, not by teggrouter. There is nothing to delete after a retention window because nothing is ever written; the proxy runs with message logging off. Abuse investigation works from request metadata (user, model, tokens, timestamp, status) and from whatever a reporter supplies, never from retained content.
 - GDPR: self-service account deletion; data export on request through a support ticket, handled manually by staff.
 - Three roles — user, moderator, admin. Moderators answer tickets and escalate abuse to an admin; they cannot ban.
 - Interface language is English. The planning document is French; the product is not.
-- Not yet provisioned: LiteLLM, DodoPayments, R2, Resend, Telegram, Inngest.
+- Provisioned: the upstream AI provider (a real account, live-measured against the pinned proxy image) and Inngest (self-hosted, dev mode locally). Not yet provisioned: DodoPayments, R2, Resend, Telegram — local file/console drivers stand in until the owner supplies real accounts.
 
 ## Brand Commitments
 

@@ -1,9 +1,22 @@
 <script lang="ts">
 	import Button from '#lib/components/ui/Button.svelte';
 	import Table from '#lib/components/ui/Table.svelte';
-	import { packs, formatUsd } from '@teggrouter/shared';
+	import { dec, packs, formatUsd, type SaleTier } from '@teggrouter/shared';
+	import { getSaleGrid } from '#lib/remote/pricing.remote';
 
 	const perDollar = (credits: number, cents: number) => Math.round(credits / (cents / 100));
+	const number = (n: number) => n.toLocaleString('en-US');
+
+	/** "Up to 10,000", "10,001 – 100,000", "Over 100,000" — the label a tier row is read by. */
+	function range(tier: SaleTier, previousUpTo: number | null): string {
+		if (tier.upTo === null) return `Over ${number(previousUpTo ?? 0)} tokens`;
+		if (previousUpTo === null) return `Up to ${number(tier.upTo)} tokens`;
+		return `${number(previousUpTo + 1)} – ${number(tier.upTo)} tokens`;
+	}
+
+	// This page is public and indexable, so the grid is awaited directly — no `pending`
+	// boundary, which would render a skeleton to search engines and to a scraper both (§9).
+	const grid = $derived(await getSaleGrid());
 </script>
 
 <svelte:head>
@@ -38,32 +51,34 @@
 	</p>
 
 	<section>
-		<h2>What a credit buys</h2>
+		<h2>What a request costs</h2>
 		<p>
-			A credit is the unit the upstream provider reports, passed through unchanged. We do not
-			compute a cost of our own, so there is no per-token formula on our side that could disagree
-			with theirs.
+			Every request bills on its total tokens — input plus output — against a fixed grid of tiers,
+			the same grid for every model. There is no per-token rate: a 90,000-token request costs
+			exactly what a 15,000-token one costs, because both land in the same tier.
 		</p>
-		<p>Rates differ by model and are listed on each model page. As a rough anchor:</p>
 
-		<Table caption="Indicative cost per million tokens, by model" hideCaption>
+		<Table caption="Credit price by tier" hideCaption>
 			<thead>
 				<tr>
-					<th>Model</th>
-					<th data-numeric>Input</th>
-					<th data-numeric>Output</th>
+					<th>Total tokens</th>
+					<th data-numeric>Price</th>
 				</tr>
 			</thead>
 			<tbody>
-				<tr><td>Claude Opus 5</td><td data-numeric>12</td><td data-numeric>60</td></tr>
-				<tr><td>GPT-5.6 Terra</td><td data-numeric>8</td><td data-numeric>32</td></tr>
-				<tr><td>Gemini 3.5 Pro</td><td data-numeric>5</td><td data-numeric>20</td></tr>
-				<tr><td>DeepSeek V4</td><td data-numeric>0.6</td><td data-numeric>1.8</td></tr>
+				{#each grid.saleTiers as tier, i (tier.upTo ?? 'open')}
+					<tr>
+						<td>{range(tier, grid.saleTiers[i - 1]?.upTo ?? null)}</td>
+						<td data-numeric>{dec(tier.credits)} credit{dec(tier.credits) === '1' ? '' : 's'}</td>
+					</tr>
+				{/each}
 			</tbody>
 		</Table>
 
 		<p class="footnote">
-			<a href="/models">The full catalogue</a> has every model with its current rate and measured availability.
+			A large context is an advantage here, not a penalty — the trade is that the floor price of any
+			request makes teggrouter a poor fit for small, per-keystroke completions.
+			<a href="/models">The full catalogue</a> has every model with its measured uptime.
 		</p>
 	</section>
 
@@ -81,6 +96,14 @@
 			<div>
 				<dt>What if a request fails?</dt>
 				<dd>You are not charged for it.</dd>
+			</div>
+			<div>
+				<dt>Can prices change?</dt>
+				<dd>
+					Yes — an admin can retune the grid above. When a tier's price actually changes, it applies
+					to credits you already hold too, not only to the next pack you buy, and every affected
+					account is notified.
+				</dd>
 			</div>
 			<div>
 				<dt>Can I be billed monthly instead?</dt>

@@ -2,11 +2,11 @@
 	const questions = [
 		{
 			q: 'Are my prompts used to train models?',
-			a: 'No. Not by us, and we do not sell or share them for that purpose. They are stored for 90 days so a reported abuse or a support case can be investigated, then deleted automatically.'
+			a: 'No, not by us. We do not store your prompts or responses at all — not in a database, not in a log, nowhere in the pipeline — so there is nothing on our side to train on, sell or investigate later. An abuse report is worked from request metadata (model, tokens, timestamp, status) and from whatever the reporter supplies.'
 		},
 		{
 			q: 'How is a request priced?',
-			a: 'We charge what the upstream provider reports for that request, converted to credits. There is no formula on our side — no per-token maths of our own to get wrong, and no surcharge applied after the fact.'
+			a: 'On its total tokens — input plus output — against a fixed grid of tiers: one price up to 10,000 tokens, another from 10,000 to 100,000, another above that. Every model bills on the same grid, so a 90,000-token request costs exactly what a 15,000-token one costs.'
 		},
 		{
 			q: 'Do credits expire?',

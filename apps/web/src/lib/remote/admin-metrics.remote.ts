@@ -94,11 +94,11 @@ export type PlatformTotals = {
 	creditsSpent: string;
 	requests: number;
 	errors: number;
-	/** Requests the provider reported no cost for, whatever their status. */
+	/** Requests with no computed cost, whatever their status: a failure, or an unresolved tier. */
 	unbilled: number;
 	/** Requests that returned a result. Nothing else could have carried a cost. */
 	successes: number;
-	/** Of those, the ones with no cost reported — the only count a metering claim may rest on. */
+	/** Of those, the ones priced at null — a tier that could not be resolved (§8.1bis). */
 	unbilledSuccesses: number;
 };
 
@@ -233,15 +233,15 @@ export const getPlatformStats = query(rangeSchema, async (range): Promise<Platfo
 		db
 			.select({
 				requests: sql<number>`count(*)::int`,
-				// `cost_credits` is NULL until the provider reports one (§8.1bis); a NULL
-				// contributes nothing to the sum because it was never charged.
+				// `cost_credits` is NULL when a request failed or its tier could not be resolved
+				// (§8.1bis); a NULL contributes nothing to the sum because it was never charged.
 				creditsSpent: sql<string>`coalesce(sum(${usageEvents.costCredits}), 0)::text`,
 				errors: sql<number>`count(*) filter (where ${usageEvents.status} <> 'success')::int`,
 				unbilled: sql<number>`count(*) filter (where ${usageEvents.costCredits} is null)::int`,
 				successes: sql<number>`count(*) filter (where ${usageEvents.status} = 'success')::int`,
 				// Counted apart from `unbilled`: a failed request has no cost because it produced
-				// nothing, so a range of nothing but errors would otherwise read as proof that the
-				// provider reports no cost for anything.
+				// nothing, so a range of nothing but errors would otherwise read as proof that
+				// pricing itself is failing rather than that nothing in it ran.
 				unbilledSuccesses: sql<number>`count(*) filter (
 					where ${usageEvents.status} = 'success' and ${usageEvents.costCredits} is null
 				)::int`,

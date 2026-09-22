@@ -1,10 +1,10 @@
 <script lang="ts">
 	import Button from '#lib/components/ui/Button.svelte';
-	import { setModelActive } from '#lib/remote/admin-models.remote';
+	import { setModelActive, setModelAvailable } from '#lib/remote/admin-models.remote';
 
-	type Props = { slug: string; displayName: string; isActive: boolean };
+	type Props = { slug: string; displayName: string; isActive: boolean; isAvailable: boolean };
 
-	let { slug, displayName, isActive }: Props = $props();
+	let { slug, displayName, isActive, isAvailable }: Props = $props();
 
 	/*
 	 * One form instance per model. Without `.for(slug)` every row shares a single form, so one
@@ -12,10 +12,14 @@
 	 * whichever row submitted first.
 	 */
 	const toggle = $derived(setModelActive.for(slug));
+	// A second, distinct form (§7.3): `isActive` and `isAvailable` have neither the same cause
+	// nor the same effect, and one submit button that meant both would make it impossible to
+	// flip one without the other.
+	const availability = $derived(setModelAvailable.for(slug));
 </script>
 
 <!--
-	The control for a row, not the row itself: a component that emitted a `<tr>` would own a
+	The controls for a row, not the row itself: a component that emitted a `<tr>` would own a
 	column count and an ordering it cannot see from here.
 -->
 <form {...toggle} class="toggle">
@@ -46,6 +50,27 @@
 		on screen or in the log.
 	-->
 	{#each toggle.fields.allIssues() ?? [] as issue (issue.message)}
+		<p class="issue" role="alert">{issue.message}</p>
+	{/each}
+</form>
+
+<form {...availability} class="toggle">
+	<input {...availability.fields.slug.as('hidden', slug)} />
+
+	<Button
+		size="sm"
+		variant={isAvailable ? 'ghost' : 'secondary'}
+		loading={Boolean(availability.pending)}
+		aria-describedby={isAvailable ? 'mark-unavailable-note' : 'mark-available-note'}
+		{...availability.fields.intent.as(
+			'submit',
+			isAvailable ? 'mark_unavailable' : 'mark_available'
+		)}
+	>
+		{isAvailable ? 'Mark down' : 'Mark up'}<span class="visually-hidden"> {displayName}</span>
+	</Button>
+
+	{#each availability.fields.allIssues() ?? [] as issue (issue.message)}
 		<p class="issue" role="alert">{issue.message}</p>
 	{/each}
 </form>

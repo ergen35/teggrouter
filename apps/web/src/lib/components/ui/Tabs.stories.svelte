@@ -10,9 +10,7 @@
 </script>
 
 {#snippet pricing()}
-	<p>
-		12 credits per million input tokens, 60 per million output. Billed on what the provider reports.
-	</p>
+	<p>Up to 10,000 tokens: 3.5 credits. A fixed price per tier, not a rate per token.</p>
 {/snippet}
 
 {#snippet uptime()}

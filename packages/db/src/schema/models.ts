@@ -90,35 +90,6 @@ export const modelDocs = pgTable('model_docs', {
 });
 
 /**
- * Per-model availability samples.
- *
- * **Superseded, and dropped once the catalogue stops reading it.** Probing each model costs
- * a real inference request every pass: LiteLLM's `GET /health` runs one against every
- * configured model, which under tier pricing is 2.7 cauris a shot — around $466 a month at
- * ten models and a five-minute interval, the margin on more than a thousand dollars of sales
- * spent watching ourselves. `background_health_checks` does not fix it; it caches the
- * *reading* while the proxy keeps sampling for real.
- *
- * What replaces it (§8.1ter): uptime derived from `usage_events`, which is free and more
- * honest — what we show is what users actually got — plus `provider_health_checks` below for
- * "is the provider reachable at all", plus the manual `models.is_available` toggle for
- * declaring a model down before traffic notices.
- */
-export const modelHealthChecks = pgTable(
-	'model_health_checks',
-	{
-		id: bigserial('id', { mode: 'bigint' }).primaryKey(),
-		modelSlug: text('model_slug')
-			.notNull()
-			.references(() => models.slug, { onDelete: 'cascade', onUpdate: 'cascade' }),
-		checkedAt: tstz('checked_at').defaultNow().notNull(),
-		isAvailable: boolean('is_available').notNull(),
-		latencyMs: integer('latency_ms')
-	},
-	(t) => [index('model_health_checks_slug_checked_idx').on(t.modelSlug, t.checkedAt.desc())]
-);
-
-/**
  * Whether the provider answered at all, sampled by a cron in the ingestion service.
  *
  * No `model_slug`, because it cannot have one: the check is a plain `GET` against the
@@ -156,16 +127,11 @@ export const providerModelSnapshots = pgTable(
 	(t) => [index('provider_model_snapshots_checked_idx').on(t.checkedAt.desc())]
 );
 
-export const modelsRelations = relations(models, ({ one, many }) => ({
-	doc: one(modelDocs, { fields: [models.slug], references: [modelDocs.modelSlug] }),
-	healthChecks: many(modelHealthChecks)
+export const modelsRelations = relations(models, ({ one }) => ({
+	doc: one(modelDocs, { fields: [models.slug], references: [modelDocs.modelSlug] })
 }));
 
 export const modelDocsRelations = relations(modelDocs, ({ one }) => ({
 	model: one(models, { fields: [modelDocs.modelSlug], references: [models.slug] }),
 	updatedByUser: one(user, { fields: [modelDocs.updatedBy], references: [user.id] })
-}));
-
-export const modelHealthChecksRelations = relations(modelHealthChecks, ({ one }) => ({
-	model: one(models, { fields: [modelHealthChecks.modelSlug], references: [models.slug] })
 }));

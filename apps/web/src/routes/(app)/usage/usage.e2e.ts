@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 
 /*
- * Nothing writes `usage_events` yet — that is the ingestion service's job — so the shared
- * account has no requests, and the empty state is the state this page is really in.
+ * The shared e2e account never calls the API — it only exercises the web app — so it has no
+ * `usage_events` rows of its own, and the empty state is the state this page is really in.
  */
 test('the filters work even with nothing to show', async ({ page }) => {
 	await page.goto('/usage');

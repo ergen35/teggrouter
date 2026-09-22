@@ -61,6 +61,19 @@
 		Activating publishes the model on <code>/models</code> immediately, including its description exactly
 		as written. A model whose page has never been edited publishes the blank template.
 	</p>
+	<!--
+		Distinct from the pair above, and wired to the other form in `ModelToggleRow`: this one
+		never touches `/models` or the proxy, it only records a technical observation.
+	-->
+	<p class="note" id="mark-unavailable-note">
+		Marking a model down flags it as not working right now. It stays listed, keeps answering
+		requests from any key that names it, and shows an "Unavailable" badge here and on its own page —
+		a manual signal ahead of whatever traffic would otherwise notice.
+	</p>
+	<p class="note" id="mark-available-note">
+		Marking a model up clears that flag. It does not verify the model actually works — that is on
+		whoever clicks it.
+	</p>
 {/if}
 
 <svelte:boundary>
@@ -77,9 +90,9 @@
 		{@const activeCount = rows.filter((row) => row.isActive).length}
 		<p class="count">
 			{rows.length}
-			model{rows.length === 1 ? '' : 's'}, {activeCount} of them listed publicly. Availability covers
-			the last 30 days of health checks; a model with none recorded reads as not measured rather than
-			as available.
+			model{rows.length === 1 ? '' : 's'}, {activeCount} of them listed publicly. Availability is the
+			share of the last 30 days' requests that got an answer; a model with none reads as not measured
+			rather than as available.
 		</p>
 
 		<Table caption="Model catalogue" hideCaption>
@@ -128,6 +141,9 @@
 							<Badge tone={row.isActive ? 'success' : 'neutral'}>
 								{row.isActive ? 'Active' : 'Inactive'}
 							</Badge>
+							{#if !row.isAvailable}
+								<Badge tone="danger">Unavailable</Badge>
+							{/if}
 						</td>
 						{#if isAdmin}
 							<td>
@@ -136,6 +152,7 @@
 										slug={row.slug}
 										displayName={row.displayName}
 										isActive={row.isActive}
+										isAvailable={row.isAvailable}
 									/>
 									<Button size="sm" variant="ghost" href="/admin/models/{row.slug}/edit">
 										Edit<span class="visually-hidden"> {row.displayName}</span>

@@ -449,7 +449,7 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 - **credit_purchases** — `id`, `user_id` (nullable, `set null`), `dodo_payment_id` (**unique** — les webhooks sont livrés *at-least-once*, sans cette contrainte un rejeu crédite deux fois), `amount_cents`, `credits_granted` (> 0), `status` (`pending`/`succeeded`/`failed`), `created_at`, `completed_at`
 - **credit_adjustments** — `id`, `user_id` (nullable, `set null`), `amount` (signé, ≠ 0), `label` (`gift`/`bonus`/`reconciliation`/`correction`), `reason` (obligatoire), `created_by`, `created_at`
 - **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens` (l'assiette facturable — entrée + sortie + outils, pas le total annoncé par le fournisseur, §8.1bis), `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`incomplete`/`error`/`timeout` — `incomplete` facturé comme un succès, §8.1bis), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois ; c'est aussi la seule clé d'idempotence, plus de pointeur vers un log de prompt puisque rien n'en est archivé, §8.7), `pricing_id` (nullable, `set null` → `billing_pricing`), `created_at`. `pricing_id` enregistre **quelle version de grille a produit `cost_credits`** : sans lui, un débit cesse d'être explicable au premier reprix — la ligne dit 16 crédits, la grille en vigueur en dit 18, et rien ne rappelle que les deux étaient justes au moment où elles ont été écrites
-- **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms`. **Les deux tables coexistent depuis l'Étape 5bis** : cinq fichiers lisent ou écrivent encore `model_health_checks` (`models.remote.ts`, `admin-models.remote.ts`, le schéma, les deux scripts de seed), et sa suppression attend l'Étape 6/7, qui bascule ces cinq fichiers sur l'uptime dérivé de `usage_events` avant de faire tomber la table — un `DROP` pur, sans invite de renommage.
+- ~~**model_health_checks**~~ — **droppée (Étape 5, migration `0005_drop_model_health_checks`)**. `models.remote.ts` et `admin-models.remote.ts` lisent désormais l'uptime et la performance depuis `usage_events` (§8.1ter) : `answered = BILLED_STATUSES` sur la fenêtre de 30 jours, latence en `percentile_cont(...)::int` calculé en SQL. Un `DROP TABLE ... CASCADE` pur, sans invite de renommage — les deux scripts de seed ne l'alimentaient déjà plus depuis l'Étape 5bis.
 - **provider_health_checks** — `id` (`bigserial`), `checked_at`, `is_available` (bool), `latency_ms`, **sans `model_slug`** — parce que le §8.1ter supprime les sondes par modèle, qui coûtaient une requête d'inférence facturée à chaque passage, et les remplace par un contrôle global du fournisseur (`GET PROVIDER_HEALTH_URL`, gratuit) plus un uptime dérivé de `usage_events`. Existe déjà en base ; alimentée à partir de l'Étape 6, quand le cron `check-provider-health` du service d'ingestion tourne.
 - **provider_model_snapshots** — `id` (`bigserial`), `checked_at`, `model_ids` (`jsonb`, tableau trié des ids texte du fournisseur ayant `capabilities` incluant `responses`). Append-only comme `billing_pricing` ; « dernière » = `order by checked_at desc limit 1`. Alimentée par le cron `check-provider-catalogue` (§8.4) toutes les trois jours — gratuit, un seul `GET {PROVIDER_API_BASE}/models`, jamais d'inférence. N'entraîne aucune écriture dans `models` : un id apparu ou disparu déclenche une alerte Telegram, pas une ligne automatique — ajouter un modèle reste une décision humaine (famille, fiche, tarif).
 - **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent — égale `slug` partout dans le seed, §8.1), `display_name`, `provider`, `family` (`text`, CHECK sur les cinq familles), `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `is_available`, `api_surfaces` (JSONB, tableau parmi `chat_completions`/`responses`/`messages`, défaut les trois), `sort_order`, `released_at`, `created_at`, `updated_at`
@@ -508,14 +508,14 @@ Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même
 | Route | Contenu |
 |---|---|
 | `/` | Accueil |
-| `/pricing` | Forfaits, crédits par dollar, **la grille de tranches**, lien politique de remboursement. **Aucun tarif au token** — ni tableau « coût par million de tokens », ni colonnes Input/Output : le prix ne dépend que de la tranche où tombe le total de tokens, et afficher une proportionnalité au token annoncerait une facturation qui n'existe pas. C'est aussi la page qui porte l'argument de la tranche (§1) : une requête de 90 000 tokens coûte le prix d'une de 15 000 |
+| `/pricing` | Forfaits, crédits par dollar, **la grille de tranches**, lien politique de remboursement. **Aucun tarif au token** — ni tableau « coût par million de tokens », ni colonnes Input/Output : le prix ne dépend que de la tranche où tombe le total de tokens, et afficher une proportionnalité au token annoncerait une facturation qui n'existe pas. C'est aussi la page qui porte l'argument de la tranche (§1) : une requête de 90 000 tokens coûte le prix d'une de 15 000. **Construit (Étape 5)** : `pricing.remote.ts` (`getSaleGrid`, seul lecteur public de `latestSaleGrid` — jamais `cauris_per_usd` ni `cost_tiers`), attendue directement (pas de frontière `pending`, §9) puis rendue dans un `<Table>` de tranches ; FAQ intégrée « Can prices change? Yes, including for credits you already hold » |
 | `/refund-policy` | Aucun remboursement possible |
-| `/terms` | CGU/CGV, rédigées sous une juridiction internationale (aucun pays spécifié). Deux clauses sont des **engagements contractuels** et se rédigent au mot près, pas à la formulation approchante : **(1)** le débit porte sur **la grille de tranches teggrouter en vigueur** appliquée au total de tokens de la requête, jamais sur un montant rapporté par un tiers ; **(2) pas de grand-père** — un reprix s'applique aux crédits déjà détenus, les CGV le disent franchement et le préavis passe par la cloche. Figer la grille par achat transformerait le solde en pile de lots FIFO et contredirait le « solde mutable, pas une somme » du §5 |
-| `/privacy` | Politique de confidentialité + mentions légales (RGPD), même approche de juridiction internationale — inclut explicitement que les prompts/réponses ne servent pas à l'entraînement de modèles, et mentionne les droits de suppression de compte et d'export de données |
-| `/fair-use-policy` | Politique de fair use (pas de liste de contenus interdits — usage raisonnable de la plateforme) |
-| `/faq` | Questions fréquentes. « Comment une requête est-elle facturée ? » expose la grille de tranches et son assiette (§8.1bis) — total de tokens, tranche, prix fixe — et dit qu'aucun montant n'est lu chez le fournisseur. ⚠️ « Mes prompts servent-ils à entraîner des modèles ? Non. » engage **au nom d'un tiers** dont la réponse contient `"store": true` et `prompt_cache_retention: "24h"` — sa politique de rétention et d'entraînement doit être obtenue par écrit avant publication |
-| `/models` | Catalogue façon OpenRouter |
-| `/models/[slug]` | Fiche modèle : description longue rendue depuis `model_docs.content_md` (markdown, gabarit prérempli), puis onglets Pricing (note + docs de référence), Uptime, Performance, Integration. **L'onglet Uptime se calcule depuis `usage_events`, pas depuis une sonde** (§8.1ter) : la page doit le dire, parce qu'un uptime mesuré sur le trafic réel ne veut pas dire la même chose qu'un uptime mesuré par sondage, et qu'un modèle sans trafic affiche « Not measured » plutôt que 100 %. L'onglet Pricing affiche **la grille de tranches** et la `pricing_note` du modèle — jamais un prix au token, jamais un montant rapporté par le fournisseur |
+| `/terms` | CGU/CGV, rédigées sous une juridiction internationale (aucun pays spécifié). Deux clauses sont des **engagements contractuels** et se rédigent au mot près, pas à la formulation approchante : **(1)** le débit porte sur **la grille de tranches teggrouter en vigueur** appliquée au total de tokens de la requête, jamais sur un montant rapporté par un tiers ; **(2) pas de grand-père** — un reprix s'applique aux crédits déjà détenus, les CGV le disent franchement et le préavis passe par la cloche. Figer la grille par achat transformerait le solde en pile de lots FIFO et contredirait le « solde mutable, pas une somme » du §5. **Construit (Étape 5)**, les deux clauses au mot près |
+| `/privacy` | Politique de confidentialité + mentions légales (RGPD), même approche de juridiction internationale — mentionne les droits de suppression de compte et d'export de données. **Construit (Étape 5)** : la clause d'entraînement est réécrite pour ne plus engager le fournisseur amont en son nom (§8.7 — sa politique de rétention/entraînement n'a jamais été obtenue par écrit) ; elle porte désormais exclusivement sur ce que teggrouter fait, à savoir rien — aucun stockage de prompt ou de réponse, nulle part, donc pas de fenêtre de rétention à annoncer |
+| `/fair-use-policy` | Politique de fair use (pas de liste de contenus interdits — usage raisonnable de la plateforme). **Construit (Étape 5)** : la clause d'archivage à 90 jours (§8.7, décision inversée) est retirée — rien n'est archivé, un signalement s'instruit depuis `usage_events` et ce que le rapporteur fournit |
+| `/faq` | Questions fréquentes. « Comment une requête est-elle facturée ? » expose la grille de tranches et son assiette (§8.1bis) — total de tokens, tranche, prix fixe. **Construit (Étape 5)** : la réponse sur l'entraînement porte désormais uniquement sur teggrouter (« nous ne stockons rien, donc rien à entraîner dessus ») — la version qui engageait le fournisseur amont en son nom sans sa politique écrite (§8.7) a été retirée plutôt que publiée sur la foi d'une hypothèse |
+| `/models` | Catalogue façon OpenRouter. **Construit (Étape 5)** : filtre par famille (`MODEL_FAMILIES`), badge « Unavailable » quand `models.is_available` est faux, `getModel` désormais projeté (§ note plus bas) |
+| `/models/[slug]` | Fiche modèle : description longue rendue depuis `model_docs.content_md` (markdown, gabarit prérempli), puis onglets Pricing (note + docs de référence), Uptime, Performance, Integration. **L'onglet Uptime se calcule depuis `usage_events`, pas depuis une sonde** (§8.1ter) : la page doit le dire, parce qu'un uptime mesuré sur le trafic réel ne veut pas dire la même chose qu'un uptime mesuré par sondage, et qu'un modèle sans trafic affiche « Not measured » plutôt que 100 %. L'onglet Pricing affiche **la grille de tranches** et la `pricing_note` du modèle — jamais un prix au token, jamais un montant rapporté par le fournisseur. **Construit (Étape 5)** : `getModelUptime`/`getModelPerformance` (`models.remote.ts`) lisent `usage_events` — `answered = BILLED_STATUSES`, `percentile_cont(...)::int` calculé en SQL pour la latence, jamais post-traité côté serveur ; `model_health_checks` est droppée (migration `0005_drop_model_health_checks`). L'onglet Integration liste les **trois endpoints** (`API_SURFACE_PATHS`) filtrés à `models.api_surfaces`, avec un badge « Native » sur `FAMILY_NATIVE_SURFACE[family]` |
 | `/docs/integrations` | Index des outils — priorité MVP : **Codex, Cursor, Zed** en premier, puis les autres |
 | `/docs/integrations/[tool]` | Guide par outil |
 
@@ -558,7 +558,7 @@ La cloche de notifications (ajustements de crédit, confirmations de recharge, a
 | `(admin)/admin/users/[userId]` | admin | Détail utilisateur, ban/unban, ajustement de crédit (additif, raison + libellé obligatoires), export des données (`exportUserData`) en réponse à une demande RGPD reçue par ticket support |
 | `(admin)/admin/payments` | admin | Liste des paiements |
 | `(admin)/admin/stats` | admin | Stats globales |
-| `(admin)/admin/models` | admin (édition), moderator (lecture) | Liste des modèles, et **deux bascules distinctes** (admin) : `is_active` (publié au catalogue) et `is_available` (opérationnel en ce moment). L'écran doit les distinguer sans ambiguïté — elles n'ont ni la même cause ni le même effet, et les intervertir retire un modèle du catalogue au lieu de le signaler en panne |
+| `(admin)/admin/models` | admin (édition), moderator (lecture) | Liste des modèles, et **deux bascules distinctes** (admin) : `is_active` (publié au catalogue) et `is_available` (opérationnel en ce moment). L'écran doit les distinguer sans ambiguïté — elles n'ont ni la même cause ni le même effet, et les intervertir retire un modèle du catalogue au lieu de le signaler en panne. **Construit (Étape 5)** : `ModelToggleRow` porte désormais deux `<form>` distincts (`setModelActive`, `setModelAvailable`), chacun avec sa propre note au-dessus de la table ; l'éditeur (`/admin/models/[slug]/edit`) gagne une section « Family & API surfaces » (`ModelSurfacesEditForm` + `saveModelSurfaces`) ; l'availability de la table lit `usage_events` (§8.1ter), et non plus `model_health_checks` |
 | `(admin)/admin/models/[slug]/edit` | admin | Éditeur de fiche modèle : textarea markdown (prérempli avec `model-doc-template.md` à la création) + prévisualisation en direct |
 | `(admin)/admin/system-messages` | admin | Bannière/popup globale (`system_messages`) — **treizième route, hors de la liste d'origine** : le §5 notait que la table existait sans écran, donc `SystemBanner`/`PromoPopup` affichaient une table que personne ne pouvait remplir. L'écran existe et le rendu public aussi (`SystemBanner`/`PromoPopup` dans le layout racine), ce que la page annonce avant chaque activation plutôt qu'après |
 | `(admin)/admin/billing` | admin | **Quatorzième route. Construit (Étape 4)** : `admin-billing.remote.ts` (`getBillingPolicy`, `applyBillingPolicy`) + `BillingEvaluator.svelte`. Deux sections en lecture (la grille en vigueur, avec la date et la note de son application ; l'historique des vingt versions précédentes) puis le brouillon : saisie du taux cauri/$ et de la grille de coûts fournisseur, marge visée (client uniquement — un champ local, pas un champ soumis ; défaut **45 %**, pas davantage), un bouton *Recommend sale grid* qui appelle `recommendSaleTiers` sur les valeurs live des champs puis reste éditable ligne par ligne, avec recalcul à chaque frappe via `evaluate()` — **la même fonction, le même import**, appelée côté client sur les champs du formulaire et revalidée côté serveur sur ce qui est effectivement soumis, jamais faite confiance au `valid: true` du navigateur. Affiche par tranche le coût retenu, le seuil de rentabilité, la marge sur chacun des trois forfaits et les **cauris par crédit** ; globalement la marge la plus fine, la réserve de cauris à tenir pour les crédits en circulation (somme de `user_billing.balance`) et le montant retirable en sécurité. **Appliquer** écrit une nouvelle version de `billing_pricing` (append-only, jamais de update) après une phrase de confirmation tapée (« reprice every balance », pas une case à cocher qu'on coche sans lire) ; si la grille de vente a changé, diffuse une notification `announcement` à tout compte non banni — c'est le préavis que `/terms` promet pour l'absence de grand-père (§5, §7.1). Admin strictement — un modérateur n'approche jamais le taux d'achat, et `getBillingPolicy`/`applyBillingPolicy` appellent `requireAdminActor()` chacune, pas seulement la garde de route |
@@ -602,7 +602,8 @@ pour ce qui a été volontairement replié. Chaque composant de `ui/` est accomp
   `BillingEvaluator` (Étape 4 — la grille en vigueur, l'historique et le brouillon éditable
   partagent un même snippet `evaluationTable`, pour que « ce qui est appliqué » et « ce que le
   brouillon donnerait » se lisent avec la même table plutôt que deux mises en page qui
-  pourraient diverger)
+  pourraient diverger), `ModelSurfacesEditForm` (Étape 5 — famille en radios, surfaces en cases
+  à cocher, `saveModelSurfaces`)
 
 > ⚠️ **Treize composants planifiés ici n'ont jamais été écrits, et c'est une décision, pas un
 > oubli.** Le catalogue (`ModelCatalogGrid`, `ModelCard`, `ModelSearchBar`, `ModelDetailHeader`,
@@ -1003,6 +1004,7 @@ Inchangé dans le principe (query/command/form uniquement, pas de `load()` hors 
   - Parcours modérateur : login + TOTP → accès `/admin/support` → répondre à un ticket → consultation du profil de l'utilisateur du ticket uniquement → tentative d'accès à `/admin/users` → refusée.
   - Parcours admin : + ajustement de crédit avec raison obligatoire, édition d'une fiche modèle (markdown + preview), consultation des pages légales.
   - **Parcours admin (Étape 4, `billing.admin.e2e.ts`)** : grille en vigueur visible (table scopée pour ne pas confondre ses cellules avec la note qui la cite), recalcul du brouillon à la frappe sans soumission, `Recommend sale grid` lisant les champs live plutôt que la valeur rendue par le serveur, une tranche de vente qui ne correspond plus à une borne fournisseur refusée en nommant `10,000`, la phrase de confirmation erronée refusée sans rien écrire, une application qui ne change pas la grille de vente n'annonce rien, une application qui la change écrit la nouvelle version, fait grossir l'historique (désormais exclu de `current`, `ne(billingPricing.id, current.id)`) et diffuse `announcement` à tout compte — vérifié en base (`user_notifications`, une ligne par compte non banni). `roles.moderator.e2e.ts` : `/admin/billing` ajoutée à `ADMIN_ONLY`, à la liste des libellés absents de la barre latérale, et à un test dédié — le corps du 404 ne doit jamais contenir « cauris ». Teardown : `e2e/teardown.ts` supprime aussi `billing_pricing` où `note like 'e2e-%'` (append-only — rien d'autre ne la nettoie jamais).
+  - **Reprise du texte public (Étape 5)** : `pricing.e2e.ts` (grille de tranches visible, sourcée de `getSaleGrid`, zéro occurrence de `per million`/`provider reports` ; le Q&A « Can prices change? » affirme l'inverse de l'ancien texte), `catalogue.e2e.ts` (filtre par famille sur `/models`, page modèle facturée par tranche, onglet Integration listant les trois endpoints avec le badge « Native »), `guides.e2e.ts` (le guide Codex pose `wire_api = "responses"` et n'affiche plus jamais `tgr_your_key_here`). `models.admin.e2e.ts` (nouveau, aucune couverture n'existait avant pour cet écran) : le badge Unavailable apparaît sur les trois surfaces (admin, catalogue public, fiche modèle) au marquage `is_available` puis disparaît au démarquage ; l'éditeur famille/surfaces pré-remplit correctement le radio et les cases à cocher depuis les données existantes (le seul endroit de l'app où un `checked` explicite complète `.as('radio'/'checkbox', …)`, qui ne porte que l'identité de l'option, jamais la sélection courante), et une surface décochée puis sauvegardée disparaît réellement de l'onglet Integration public. Les deux tests admin restaurent l'état du seed (`claude-opus-5`) avant de terminer, puisque `models` n'a pas d'isolation `e2e-%` comme `billing_pricing`.
 - **CI** : inchangé.
 - **`apps/ingestion`** (Étape 3.7, `bun test`) : `test/setup.ts`, préchargé (`bunfig.toml`) devant chaque fichier. **Refuse de tourner contre une base dont le nom ne finit pas par `_test`** (`TEST_ALLOW_SHARED_DB=1` lève l'exception, jamais en CI) — mesuré à la construction : sans ce garde-fou, une variable d'environnement mal exportée pointerait la suite droit sur la base de dev, voire pire. Applique les migrations elle-même au premier run, donc une base vide suffit. Comptes sous préfixe `test-<runId>-`, teardown en cascade — **sauf `usage_events`/`credit_purchases`**, en `ON DELETE SET NULL` plutôt qu'en cascade (§5, pour ne jamais perdre l'historique de facturation d'un compte supprimé), donc supprimés explicitement par `user_id` **avant** l'utilisateur, pas après : une fois la ligne mise à `NULL` par la suppression, l'appartenance au run est perdue. `msw` (`onUnhandledRequest: 'error'`) — **mesuré à la construction (première tâche de cette étape) : intercepte le `fetch` global de Bun sans détour**, aucun repli `spyOn` nécessaire — avec un handler de base pour l'envoi d'events Inngest en mode dev (`POST http://localhost:8288/e/:key`), sinon chaque test appelant une function Inngest devrait le déclarer lui-même.
 
@@ -1207,38 +1209,80 @@ Inchangé.
 
 ## Étape 5ter — Reprise du texte public
 
-La grille de tranches rend faux du texte déjà écrit et déjà en ligne. Inventaire fichier par
-fichier, parce que le coût d'un oubli n'est pas un bug mais une page publique qui contredit la
-facturation — et, pour `/terms`, un engagement contractuel qui contredit le débit.
+**Construite en entier.** La grille de tranches rendait faux du texte déjà écrit et déjà en
+ligne ; inventaire fichier par fichier, parce que le coût d'un oubli n'est pas un bug mais une
+page publique qui contredit la facturation — et, pour `/terms`, un engagement contractuel qui
+contredit le débit.
 
-1. **La phrase « on facture ce que le fournisseur rapporte, nous ne calculons rien », en cinq
-   exemplaires** : `(marketing)/pricing/+page.svelte`, `(marketing)/faq/+page.svelte`,
+1. ~~La phrase « on facture ce que le fournisseur rapporte, nous ne calculons rien », en cinq
+   exemplaires~~ — **fait** : `(marketing)/pricing/+page.svelte`, `(marketing)/faq/+page.svelte`,
    `components/models/ModelPricingTab.svelte`, `(marketing)/terms/+page.svelte` et
-   `(app)/usage/+page.svelte`. Les quatre premières la présentent comme un avantage, donc il ne
-   suffit pas de la retirer : il faut lui substituer l'argument qui la remplace (§1 — la tranche
-   ne punit pas le gros contexte).
-2. **Le tarif au token explicite** dans `(marketing)/pricing/+page.svelte` : le tableau « cost
-   per million tokens », colonnes Input/Output — reste à faire, c'est une page. ~~Les huit
-   `pricing_note` du seed~~ — **fait** : la migration `0003_billing_foundation` porte l'`UPDATE`
-   explicite que le seed lui-même ne pouvait pas fournir (`.onConflictDoNothing()` ne touche pas
-   une base déjà remplie), et le catalogue seedé ne porte plus de chiffre par token du tout.
-3. **L'ancienne règle inscrite dans l'UI** : `components/usage/UsageSummary.svelte` (« arrived
-   without a cost from the provider and were not charged ») et la convention du tiret cadratin de
-   `UsageTable.svelte`. L'absence de coût fournisseur n'est plus un motif de non-débit ; le tiret
-   ne signale plus qu'une requête échouée ou une tranche non résolue (§8.1bis).
-4. ~~Les valeurs de forfait~~ — **fait** : déplacées dans `packages/shared/src/packs.ts`
-   (l'ancien `lib/config/packs.ts` est supprimé), 8 000 / 20 000 / 34 000 crédits, l'ancienne
-   interdiction de publier un taux par dollar retirée — 320 / 333 / 340 est croissant (§1), donc
-   `/pricing` peut l'afficher, ce qu'elle fait déjà.
-5. **Les deux clauses contractuelles de `/terms`** (§7.1), rédigées au mot près : débit sur la
-   grille teggrouter, et absence de grand-père sur un reprix.
-6. **`(marketing)/home.e2e.ts`** vérifie des chaînes exactes de l'accueil et casse avec la
-   réécriture : le test se met à jour dans la même passe, jamais après.
+   `(app)/usage/+page.svelte` portent désormais l'argument qui la remplace (§1 — la tranche ne
+   punit pas le gros contexte), sourcé depuis `pricing.remote.ts` (`getSaleGrid`) plutôt
+   qu'écrit en dur.
+2. ~~Le tarif au token explicite~~ — **fait** : le tableau « cost per million tokens » et ses
+   colonnes Input/Output sont retirés de `/pricing`, remplacés par une table des tranches
+   (`getSaleGrid().saleTiers`). ~~Les huit `pricing_note` du seed~~ — **fait** (Étape 5bis) : la
+   migration `0003_billing_foundation` porte l'`UPDATE` explicite que le seed lui-même ne
+   pouvait pas fournir, et le catalogue seedé ne porte plus de chiffre par token du tout.
+3. ~~L'ancienne règle inscrite dans l'UI~~ — **fait** : `UsageSummary.svelte`, `UsageTable.svelte`,
+   `TicketContextPanel.svelte`, `UserDetailPanel.svelte` et `GlobalStatsCards.svelte` ne
+   présentent plus l'absence de coût comme « the provider reported none ». Le tiret/la note
+   signale désormais qu'une requête a échoué ou que sa tranche n'a pas pu être résolue
+   (§8.1bis) — et, dans `GlobalStatsCards`, le cas où *toutes* les réussites d'une plage sont
+   sans coût est reclassé d'« état normal, pas encore facturé » à alerte visuelle (`--danger`) :
+   sous la grille par tranche, ce cas ne peut plus arriver sans que la grille elle-même soit
+   cassée.
+4. ~~Les valeurs de forfait~~ — **fait** (Étape 5bis) : déplacées dans
+   `packages/shared/src/packs.ts`, 8 000 / 20 000 / 34 000 crédits, 320 / 333 / 340 par dollar
+   publié sur `/pricing`.
+5. ~~Les deux clauses contractuelles de `/terms`~~ — **fait**, rédigées au mot près : débit sur
+   la grille teggrouter en vigueur, jamais sur un montant tiers ; absence de grand-père sur un
+   reprix, avec préavis par la cloche.
+6. **`(marketing)/home.e2e.ts`** — vérifié plutôt que réécrit : l'accueil ne portait déjà aucune
+   des phrases obsolètes ci-dessus (« You pay in credits » y est générique), donc rien n'y
+   cassait et le test reste inchangé.
 
-À faire dans la même passe, hors texte : **`getModel(slug)` dans `models.remote.ts` fait un
-`db.select()` sans projection** et expédie `litellm_model_name`, `is_active`, `reference_docs` et
-les horodatages à un visiteur anonyme. `listModels()` projette correctement — c'est le modèle à
-suivre.
+**Au-delà de l'inventaire d'origine**, découvert en réécrivant :
+
+- **`/privacy` et `/fair-use-policy`** portaient encore « archivé/supprimé après 90 jours »,
+  contredisant la décision inversée du §8.7 (rien n'est jamais écrit). Réécrites en « non
+  stocké » ; la clause d'entraînement de `/privacy` et la réponse FAQ correspondante sont
+  recentrées sur ce que teggrouter fait seul — l'ancienne version engageait le fournisseur
+  amont en son nom sans sa politique écrite (§7.1, §8.7), ce que ni l'une ni l'autre ne
+  cherchent plus à faire.
+- **Catalogue** : `getModel(slug)` était un `db.select()` sans projection (expédiait
+  `litellm_model_name`, `is_active`, `reference_docs`, les horodatages à un visiteur anonyme) —
+  projeté explicitement, au même modèle que `listModels()`. `family`/`api_surfaces`/
+  `is_available` (colonnes posées à l'Étape 5bis, jamais lues ni écrites depuis) gagnent une
+  UI complète : filtre par famille sur `/models`, badge « Unavailable », deux `<form>`
+  distincts sur `ModelToggleRow` (`setModelActive`, `setModelAvailable`), et
+  `ModelSurfacesEditForm`/`saveModelSurfaces` sur l'éditeur admin. `ModelIntegrationTab` liste
+  les trois endpoints (`API_SURFACE_PATHS`) filtrés à `api_surfaces`, badge « Native » sur
+  `FAMILY_NATIVE_SURFACE[family]`.
+- **Uptime et Performance** (§8.1ter) : `getModelUptime`/`getModelPerformance` (`models.remote.ts`)
+  et `listAdminModels`/`listModels` lisent désormais `usage_events` (`answered = BILLED_STATUSES`,
+  latence en `percentile_cont(...)::int` calculé en SQL) au lieu de `model_health_checks`, droppée
+  par la migration `0005_drop_model_health_checks` (`DROP TABLE ... CASCADE`).
+- **Format de clé résolu** (§8.1, noté « à corriger à l'Étape 5ter ») : `server/litellm/index.ts`
+  mint désormais le secret lui-même (`sk-tgr_<32 hex>`), passé à `/key/generate` en paramètre
+  `key` et vérifié identique en retour plutôt que lu depuis la réponse. `lib/config/integrations.ts`
+  ne montre plus `tgr_your_key_here` (faux dans les deux emplacements où il apparaissait) et le
+  guide Codex pose `wire_api = "responses"` explicitement (§8.1 — Codex ne bascule pas toujours
+  dessus tout seul pour un fournisseur personnalisé).
+- **Passe Impeccable sur les interfaces touchées** (captures desktop/mobile réelles contre le
+  build de production) : la colonne « Pricing » de `/models` répétait mot pour mot, sur chaque
+  ligne, la note générique posée par la migration `0003_billing_foundation` — redondant sur
+  desktop, et sur mobile la table débordait franchement (lignes hautes de 6 à 8 lignes, en-têtes
+  tronqués). Remplacée par une colonne « Family » (badge, cohérente avec le filtre ajouté cette
+  étape), avec une seule phrase de renvoi vers `/pricing` sous la table plutôt que répétée par
+  ligne. Même redondance corrigée sur `ModelPricingTab` : la note du modèle et la phrase
+  d'explication du tier grid disaient presque la même chose l'une sous l'autre ; la seconde ne
+  s'affiche plus que lorsque `pricingNote` est absent.
+
+Vérification finale (grep sur `apps/web/src`, `PRODUCT.md`, `packages/db/src`) : `per million`,
+`provider reports`, `without a cost from the provider` — zéro occurrence. `90 days` ne laisse que
+le bouton de plage de `usage.e2e.ts` (un filtre de dates, sans rapport avec l'archivage).
 
 ## Étape 6 — Service d'ingestion (ElysiaJS + Bun), socle
 1. Init Elysia + Bun, `evlog/elysia`.

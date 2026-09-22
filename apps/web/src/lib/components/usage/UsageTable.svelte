@@ -32,8 +32,8 @@
 				<td data-numeric>{row.tokens?.toLocaleString('en-US') ?? '—'}</td>
 				<td data-numeric>{row.latencyMs ? `${row.latencyMs.toLocaleString('en-US')} ms` : '—'}</td>
 				<!--
-					An em dash, not a zero: no cost reported means the request was never debited
-					(§8.1bis), which is a different fact from having cost nothing.
+					An em dash, not a zero: a null cost means this request failed, or its tier could
+					not be resolved (§8.1bis) — a different fact from having cost nothing.
 				-->
 				<td data-numeric>{row.credits === null ? '—' : formatCredits(row.credits)}</td>
 				<td>

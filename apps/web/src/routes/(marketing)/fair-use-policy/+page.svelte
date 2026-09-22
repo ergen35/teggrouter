@@ -41,8 +41,9 @@
 		are about the platform, not about content.
 	</p>
 	<p>
-		Prompts are archived for 90 days (see the <a href="/privacy">privacy policy</a>) so that a
-		reported abuse can be investigated. That is the only reason we would ever read one.
+		We do not archive prompts at all (see the <a href="/privacy">privacy policy</a>), so there is
+		nothing of yours for us to read after the fact. A reported abuse is investigated from request
+		metadata — model, tokens, timing, status — and from whatever the reporter supplies.
 	</p>
 
 	<h2>If something goes wrong</h2>

@@ -26,12 +26,13 @@
 	const nothingCharged = $derived(totals.requests > 0 && totals.unbilled === totals.requests);
 
 	/*
-	 * Whether the platform is metered is a claim about successful requests only (§8.1bis,
-	 * PRODUCT.md). A failed or timed-out request has no cost because it produced nothing, so a
-	 * range holding none but those says nothing about what the provider reports for one that
-	 * works — and must not be allowed to say it anyway.
+	 * Every successful request in the range priced at `null` — its tier could not be resolved
+	 * (§8.1bis). Under the tier grid this is the rare, per-request review case, never a routine
+	 * state: a range where it covers *every* success means the billing grid itself is broken for
+	 * that window (missing, malformed, or a boundary nothing matches), not that metering has not
+	 * started yet.
 	 */
-	const nothingMetered = $derived(
+	const allSuccessesUnpriced = $derived(
 		totals.successes > 0 && totals.unbilledSuccesses === totals.successes
 	);
 
@@ -77,7 +78,9 @@
 			none:
 				totals.requests === 0
 					? 'No requests in this range.'
-					: 'Nothing in this range carried a cost, so no credits were spent.'
+					: allSuccessesUnpriced
+						? 'Every successful request in this range priced at null — see the notice below.'
+						: 'Nothing in this range carried a cost, so no credits were spent.'
 		},
 		{
 			label: 'Requests',
@@ -114,21 +117,22 @@
 	{/each}
 </dl>
 
-{#if nothingMetered}
-	<p class="standing">
-		Usage is recorded but not yet metered: the provider does not report a cost per request, so every
-		successful request in this range was logged and none was charged. Credits spent stays at zero
-		until that changes.
+{#if allSuccessesUnpriced}
+	<p class="standing warning">
+		Every successful request in this range priced at null — none of them matched a tier, or no
+		<code>billing_pricing</code> row could be read at the time. That is not routine: check the grid
+		at <a href="/admin/billing">/admin/billing</a>.
 	</p>
 {:else if totals.requests > 0 && totals.successes === 0}
 	<p class="standing">
 		Every request in this range failed or timed out. A request that fails carries no cost either
-		way, so this range says nothing about whether usage is being metered.
+		way, so this range says nothing about whether pricing is working.
 	</p>
 {:else if totals.unbilledSuccesses > 0}
 	<p class="standing">
-		{number(totals.unbilledSuccesses)} successful {unbilledNoun} arrived without a cost from the provider
-		and {unbilledVerb} not charged.
+		{number(totals.unbilledSuccesses)} successful {unbilledNoun} priced at null and
+		{unbilledVerb} not charged — {totals.unbilledSuccesses === 1 ? 'its' : 'their'} tier could not be
+		resolved and {unbilledVerb} left for review.
 	</p>
 {/if}
 
@@ -176,5 +180,15 @@
 		color: var(--muted);
 		font-size: var(--text-sm);
 		margin: 0 0 var(--space-6);
+	}
+
+	/* Not routine: a pricing fault, not an explainer. */
+	.standing.warning {
+		color: var(--danger);
+	}
+
+	.standing code {
+		font-family: var(--font-mono);
+		font-size: 0.875em;
 	}
 </style>

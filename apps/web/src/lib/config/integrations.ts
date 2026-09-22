@@ -29,7 +29,7 @@ export const integrations: Integration[] = [
 		steps: [
 			{
 				title: 'Add teggrouter as a provider',
-				body: 'Open ~/.codex/config.toml and declare the provider and the model you want to use through it.',
+				body: 'Open ~/.codex/config.toml and declare the provider and the model you want to use through it. wire_api is set explicitly rather than left to default — Codex only falls back to Responses on its own for some setups, and this is the endpoint the API actually speaks natively.',
 				language: 'toml',
 				snippet: `model = "claude-opus-5"
 model_provider = "teggrouter"
@@ -37,13 +37,14 @@ model_provider = "teggrouter"
 [model_providers.teggrouter]
 name = "teggrouter"
 base_url = "${BASE_URL}"
-env_key = "TEGGROUTER_API_KEY"`
+env_key = "TEGGROUTER_API_KEY"
+wire_api = "responses"`
 			},
 			{
 				title: 'Put your key in the environment',
 				body: 'Codex reads the key from the variable named by env_key, so it never sits in the config file.',
 				language: 'bash',
-				snippet: `export TEGGROUTER_API_KEY="tgr_your_key_here"`
+				snippet: `export TEGGROUTER_API_KEY="sk-tgr_your_key_here"`
 			}
 		],
 		verify: {
@@ -126,7 +127,7 @@ env_key = "TEGGROUTER_API_KEY"`
     provider: openai
     model: claude-opus-5
     apiBase: ${BASE_URL}
-    apiKey: tgr_your_key_here`
+    apiKey: sk-tgr_your_key_here`
 			}
 		],
 		verify: {

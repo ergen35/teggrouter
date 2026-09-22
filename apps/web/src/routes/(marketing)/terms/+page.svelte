@@ -20,7 +20,8 @@
 	<p>
 		teggrouter resells access to AI models made by other companies, through one API that speaks the
 		OpenAI protocol. We do not make the models. We route your request to a provider, return the
-		answer, and charge your credit balance for what that provider reports.
+		answer, and charge your credit balance against the teggrouter tier grid in force for that
+		request's total tokens — never an amount reported by the provider or any other third party.
 	</p>
 
 	<h2>Credits and payment</h2>
@@ -32,8 +33,9 @@
 			<a href="/refund-policy">refund policy</a>.
 		</li>
 		<li>
-			Prices can change. A change never affects credits you already hold; it affects what the next
-			pack costs.
+			<strong>Prices can change, and a change applies to credits you already hold</strong> — your balance
+			is not locked to the rate it was bought at. When a price actually changes, every affected account
+			is notified; there is no grandfathering.
 		</li>
 		<li>Payments are handled by DodoPayments. We never see your card details.</li>
 	</ul>

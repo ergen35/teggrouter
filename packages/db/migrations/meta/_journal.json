@@ -36,6 +36,13 @@
       "when": 1790096924374,
       "tag": "0004_provider_model_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1790103965379,
+      "tag": "0005_drop_model_health_checks",
+      "breakpoints": true
     }
   ]
 }
