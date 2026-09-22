@@ -1,12 +1,14 @@
 # LiteLLM proxy configuration. The provider's identity lives only in the two environment
 # variables below (§8.1ter) — never write PROVIDER_API_BASE or a real key into this file.
 #
-# Working hypothesis, to be corrected by the Q1 measurement (litellm-proxy/README.md): one
-# OpenAI-compatible upstream serves all five families through `openai/<slug>`. If a family
-# fails on `/v1/responses` under that hypothesis, its `litellm_params` gets
-# `use_chat_completions_api: true`; if a family turns out to be served natively (Anthropic-style
-# for `claude`), its `model` prefix changes to `anthropic/<slug>` instead. Either correction is
-# per-model, not a rewrite of this file's shape.
+# Model codes and families measured against `GET {PROVIDER_API_BASE}/models` during the
+# Étape 5bis session, not invented: only `claude` and `gpt` are actually served today.
+# `qwen`/`deepseek`/`glm` stay valid families in the schema (packages/db/src/seed.ts) but
+# have no model here until one exists. `openai/<slug>` is the routing hypothesis, confirmed
+# live for both families on all three surfaces — see the measurement log. If a family ever
+# fails under it, its `litellm_params` gets `use_chat_completions_api: true`, or its `model`
+# prefix changes to `anthropic/<slug>` if served natively — either correction is per-model,
+# not a rewrite of this file's shape.
 model_list:
   - model_name: claude-opus-5
     litellm_params:
@@ -18,29 +20,29 @@ model_list:
       model: openai/claude-sonnet-5
       api_base: os.environ/PROVIDER_API_BASE
       api_key: os.environ/PROVIDER_API_KEY
-  - model_name: gpt-5-6-terra
+  - model_name: claude-fable-5-1
     litellm_params:
-      model: openai/gpt-5-6-terra
+      model: openai/claude-fable-5-1
       api_base: os.environ/PROVIDER_API_BASE
       api_key: os.environ/PROVIDER_API_KEY
-  - model_name: gpt-5-6-mini
+  - model_name: gpt-6-astra
     litellm_params:
-      model: openai/gpt-5-6-mini
+      model: openai/gpt-6-astra
       api_base: os.environ/PROVIDER_API_BASE
       api_key: os.environ/PROVIDER_API_KEY
-  - model_name: deepseek-v4
+  - model_name: gpt-5.6-terra
     litellm_params:
-      model: openai/deepseek-v4
+      model: openai/gpt-5.6-terra
       api_base: os.environ/PROVIDER_API_BASE
       api_key: os.environ/PROVIDER_API_KEY
-  - model_name: qwen-3-max
+  - model_name: gpt-5.6-luna
     litellm_params:
-      model: openai/qwen-3-max
+      model: openai/gpt-5.6-luna
       api_base: os.environ/PROVIDER_API_BASE
       api_key: os.environ/PROVIDER_API_KEY
-  - model_name: glm-5
+  - model_name: gpt-5.6-sol
     litellm_params:
-      model: openai/glm-5
+      model: openai/gpt-5.6-sol
       api_base: os.environ/PROVIDER_API_BASE
       api_key: os.environ/PROVIDER_API_KEY
 

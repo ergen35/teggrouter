@@ -29,11 +29,29 @@ running container — these are no longer open questions:
 - Balance hook, sale-grid read, and the full 403 → 402 → pass-through chain all run correctly
   against the pinned image with a real Postgres — exercised with `curl` while writing this
   file, not just read.
+- **Q1 — surfaces × families, resolved against the real upstream.** The catalogue only serves
+  two families (`claude`, `gpt` — `qwen`/`deepseek`/`glm` don't exist there; the seed and
+  `config.yaml` were corrected to the real model codes, found via `GET
+  {PROVIDER_API_BASE}/models`, a real list-models endpoint distinct from LiteLLM's own
+  `/v1/models`). Both families route correctly on all three surfaces under the
+  `openai/<slug>` hypothesis — six family × surface combinations tested, every one reached
+  the real upstream and got a structured error back (`402` balance, `503`
+  `temporarily_unavailable`), never a LiteLLM-side routing error. No `config.yaml` correction
+  needed.
+- **A new finding, not in the original protocol**: the upstream's raw error body passes
+  through LiteLLM to whoever called the proxy, unfiltered. Not a problem while the only
+  caller is this measurement session, but a real user hitting an upstream-side failure our
+  own balance hook didn't catch (our ledger says "fine", the provider's own account is
+  empty) would see the provider's exact wording. `async_post_call_failure_hook` in
+  `custom_callbacks.py` should rewrite these to a generic message before go-live — not done
+  yet, tracked in the spec.
 
-What's still open — and genuinely can't be resolved without the real upstream — is Q1
-(per-family surface behavior), Q2 (does `tool_usage` reach the callback, especially on the
-Responses path), Q4 (what `incomplete` looks like per surface), and Q5 (`web_search`
-billing). That's what the protocol below measures.
+What's still open — and genuinely couldn't be resolved this session because no request
+actually **completed** (the `gpt` family's real account balance was at zero; the `claude`
+family reported itself `temporarily_unavailable`) — is Q2 (does `tool_usage` reach the
+callback), Q4 (what `incomplete` looks like per surface), and Q5 (`web_search` billing), plus
+the 10,000-token boundary reading. Re-run steps 4–6 of the protocol below once a request can
+actually complete.
 
 ## Local stack
 
