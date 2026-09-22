@@ -1037,7 +1037,7 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 | `LITELLM_ADMIN_BASE_URL` / `LITELLM_ADMIN_API_KEY` | Intégration LiteLLM côté usage (§8.4, `sync-usage-events`) — distinct de `PROVIDER_HEALTH_URL`, qui ne sert que le contrôle de disponibilité |
 | `RESEND_API_KEY` | Confirmation d'achat, alerte de solde bas |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_STAFF_CHAT_ID` | Notification du staff sur nouveau ticket/message |
-| `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | `serve()` des functions |
+| `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | `serve()` des functions. **Absentes en local** : `INNGEST_DEV="1"` fait tourner le client contre `inngest dev` (non signé, découvert par URL) au lieu d'Inngest Cloud, qui en a besoin |
 | `EVLOG_DRAIN_PATH` | Fichier local du drain evlog |
 
 ### Hors des deux mécanismes
