@@ -655,9 +655,11 @@ de l'inférence dans ce cas revient à la donner sans pouvoir la débiter.
 **Format des clés : `sk-tgr_…`.** Le préfixe `sk-` satisfait les outils qui le valident avant même
 d'appeler l'API — plusieurs supposent une clé OpenAI — et `tgr_` marque l'origine dans un log ou un
 gestionnaire de mots de passe. ⚠️ `lib/config/integrations.ts` annonce `tgr_your_key_here` à deux
-endroits : faux dans les deux cas. Reste à vérifier que LiteLLM accepte qu'on lui impose le format ;
-son `/key/generate` prend un paramètre `key` dans certaines versions, ce qui permettrait de frapper
-la clé nous-mêmes sans rien changer à la propriété « le secret n'est jamais stocké ».
+endroits : faux dans les deux cas, à corriger à l'Étape 5ter. **Vérifié contre l'image
+`ghcr.io/berriai/litellm:v1.101.0`** (§12) : `/key/generate` accepte un paramètre `key` frappé par
+l'appelant et le renvoie tel quel — une clé `sk-tgr_<hex>` testée en local est repartie identique,
+sans drapeau à poser. `server/litellm/index.ts` (Étape 5ter) mintera donc le secret lui-même, comme
+il mint déjà l'alias `tr_<uuid>` (`litellm_key_id`).
 
 > 🛑 **Ne jamais poser de `max_budget` sur une clé.** LiteLLM le ferait respecter en dollars
 > calculés depuis sa propre table de prix publics, qui ne sait rien des cauris ni des tranches. Des
@@ -992,7 +994,22 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 >
 > ⚠️ **`node build` ne lit pas `.env`** — c'est Vite qui le faisait en développement. Toutes les variables du §11 doivent être fournies par l'unité systemd ou le conteneur. Une absence n'est pas silencieuse (les schémas Zod du §11 arrêtent le démarrage), mais elle arrête le service, pas une requête.
 
-- **Configuration LiteLLM** : image officielle **à version épinglée exactement**, surmontée d'un `Dockerfile` de trois lignes ajoutant un driver Postgres. Exposer les trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclarer chaque modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), monter les deux hooks Python depuis `litellm-proxy/`. **Provisionner une base Postgres dédiée** à LiteLLM, distincte de celle que gouverne drizzle-kit (§2). `/health` n'est pas utilisé et ne doit pas l'être (§8.1ter) ; seuls `/health/readiness` et `/health/liveliness`, gratuits, servent à surveiller le proxy.
+- **Configuration LiteLLM** : image officielle **à version et digest épinglés** —
+  `ghcr.io/berriai/litellm:v1.101.0@sha256:266180fbdfc833c0e16a8c546e1cc814e5854eefd6523afc133416388efdf3ff`
+  (résolu et construit avec succès pendant l'Étape 5bis ; `docker manifest inspect` en
+  produit un nouveau si la version bouge). ⚠️ **Le tag `main-vX.Y.Z` du format historique
+  n'existe plus sur ghcr.io** — seule la forme `vX.Y.Z` d'une release est publiée. Le
+  `Dockerfile` (`litellm-proxy/Dockerfile`) ajoute `asyncpg` via une image `uv` elle-même
+  épinglée tag+digest, montée uniquement pour son binaire (`--mount=from=…,source=/uv`, donc
+  hors de l'image finale) — mesuré sur l'image de base : Wolfi, Python 3.13, un venv à
+  `/app/.venv` déjà en tête de `PATH`, `psycopg` présent en transitif mais sans
+  `psycopg_pool`, ce qui motive `asyncpg` plutôt que de dépendre de ce transitif. Expose les
+  trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclare chaque
+  modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), monte les
+  deux hooks Python depuis `litellm-proxy/`. **Provisionner une base Postgres dédiée** à
+  LiteLLM, distincte de celle que gouverne drizzle-kit (§2). `/health` n'est pas utilisé et ne
+  doit pas l'être (§8.1ter) ; seuls `/health/readiness` et `/health/liveliness`, gratuits,
+  servent à surveiller le proxy.
 - **Infrastructure** : VPS auto-géré (pas de plateforme managée). Recommandation : orchestrer les services (SvelteKit, service d'ingestion, Postgres, LiteLLM) via `docker-compose`, avec un reverse proxy gérant le TLS automatique (Caddy est un bon choix pour sa simplicité de configuration) devant `api.teggrouter.com` et le domaine principal.
 - Une seule instance SvelteKit — les migrations tournent dans le hook `init` de `hooks.server.ts` (une fois au démarrage, pas par requête), via **`runMigrations()` exporté par `@teggrouter/db`**. La fonction vit dans le paquet et non dans l'app : `packages/db` garde son propre `node_modules`, donc un `migrate()` importé depuis `apps/web` est une *autre classe* et TypeScript le refuse à juste titre.
 - **Image Docker** : les fichiers de migration sont lus sur disque au runtime et ne sont pas embarqués par `vite build`. L'image doit copier `packages/db/migrations` en plus de la sortie de build.
