@@ -20,14 +20,14 @@ teggrouter permet à des développeurs d'accéder à plusieurs modèles IA (**cl
   | 60$ | 20 000 | 333 |
   | 100$ | 34 000 | 340 |
 
-  ⚠️ **Les crédits par dollar doivent rester croissants avec la taille du forfait.** Ils ne l'étaient pas — 320 → **300** → 340 — et le forfait intermédiaire était donc moins avantageux que le petit : deux packs à 25 $ donnaient 16 000 crédits pour 50 $, quand les 10 $ suivants n'en ajoutaient que 2 000. Un utilisateur le calcule depuis `/pricing` en deux divisions. Le forfait 60 $ est passé de 18 000 à 20 000 crédits pour rétablir la progression.
+  ⚠️ **Invariant : les crédits par dollar restent croissants avec la taille du forfait.** Toute grille de forfaits passe ce contrôle avant publication. Un palier intermédiaire moins avantageux que le petit se lit depuis `/pricing` en deux divisions — deux packs à 25 $ contre un pack à 60 $ — et transforme la page de tarifs en argument contre l'achat qu'elle recommande.
 
 - **Paiement** : DodoPayments, utilisé strictement comme **processeur de paiement** (encaissement + notification de succès/échec), facturé en $ uniquement (pas d'autre devise à gérer). Il ne porte aucune logique de crédit ou d'usage — voir §8.2.
 - **Politique de remboursement** : aucun remboursement n'est possible, quel que soit le motif — page publique dédiée (§7.1), référencée depuis le parcours d'achat.
 - **Fournisseur unique, sans repli** : si le fournisseur tombe, la plateforme passe en mode maintenance. Conséquence assumée.
 - **Facturation par tranche, calculée localement** : le fournisseur facture une **requête réussie** selon le *total* de tokens — entrée plus sortie — par paliers, et non au token. Les tokens en cache et de raisonnement sont déjà inclus dans ce total et ne sont pas comptés deux fois. Le coût est donc une fonction fermée d'une seule variable que nous calculons nous-mêmes ; il n'y a **aucun champ de coût à lire** dans leur réponse. Voir §8.1bis pour la fonction et son assiette.
 
-  > 🛑 **Cette section a longtemps dit l'inverse** : « facturation strictement sur `usage.credits` du fournisseur, pas de calcul de coût maison (ni par token, ni par palier), et pas de débit tant que ce champ n'existe pas ». Les trois clauses sont caduques. L'objection qui les motivait — *« des paramètres comme `reasoning_effort` influencent le coût sans être documentés »* — est explicitement close par le fournisseur, qui inclut les tokens de raisonnement dans le total. Et le champ `usage.credits` n'existe pas et n'est pas annoncé : attendre qu'il apparaisse revenait à ne jamais facturer.
+  Le champ `usage.credits` **n'existe pas** chez le fournisseur et n'est pas annoncé : aucune partie de la plateforme ne l'attend, ne le lit, ni ne conditionne un débit à son apparition.
 
 - **Tarifs bas assumés, marge sous 50 %.** La grille vise **moins de 50 % de marge**, souvent moins. Ce n'est pas un défaut de conception à corriger plus tard : c'est la politique.
 
@@ -44,7 +44,7 @@ teggrouter permet à des développeurs d'accéder à plusieurs modèles IA (**cl
 
 ## 2. Composants du système
 
-teggrouter est composé de **trois services indépendants** partageant une base de données Postgres commune (schéma partagé via le package `@teggrouter/db`, voir plus bas), hébergés sur un **VPS auto-géré** (voir §12) :
+teggrouter est composé de **trois services indépendants** hébergés sur un **VPS auto-géré** (voir §12). La plateforme web et le service d'ingestion partagent une base de données Postgres commune (schéma partagé via le package `@teggrouter/db`, voir plus bas) ; **LiteLLM a la sienne, séparée** — il exécute ses propres migrations Prisma et crée une vingtaine de tables `LiteLLM_*`, et les laisser cohabiter avec celles que drizzle-kit gouverne finit par un `db:push` qui se heurte à Prisma. Cette séparation rend par ailleurs possible la réconciliation d'usage du §8.4 :
 
 1. **LiteLLM Proxy** — expose l'API compatible OpenAI (`api.teggrouter.com`). Gère les clés virtuelles par utilisateur, le routing vers le fournisseur IA, les hooks de contrôle, et un endpoint `/health` utilisé pour le monitoring de disponibilité (voir §8.1ter).
 2. **Plateforme web (SvelteKit)** — pages publiques (accueil, pricing, politique de remboursement, CGU/CGV, confidentialité, fair use, FAQ, catalogue de modèles, docs d'intégration), inscription/connexion, achat de crédits, solde, historique, clés API, support (déclenchement uniquement — la réponse se fait côté admin), notifications, et interface admin/modération. **Ne reçoit et ne traite aucun webhook externe, n'héberge aucune Inngest function.**
@@ -57,9 +57,14 @@ teggrouter/
 ├── apps/
 │   ├── web/          # SvelteKit
 │   └── ingestion/    # ElysiaJS + Bun
+├── litellm-proxy/    # Dockerfile, config.yaml, hooks Python — artefact de déploiement
 └── packages/
     └── db/           # @teggrouter/db — schéma Drizzle, createDb(), migrations
 ```
+
+`litellm-proxy/` n'est **pas** un quatrième paquet : ni `package.json`, ni `bun install`, ni
+dépendance déclarée. C'est ce qu'on monte dans le conteneur LiteLLM — le seul code non-TypeScript
+de la plateforme, et il tient en un fichier de hooks.
 
 Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"`. Le package est en **TypeScript brut, sans étape de build** : Vite le transpile côté web (via `ssr.noExternal`, qui le fait inliner dans le bundle serveur au lieu de l'externaliser), Bun l'exécute directement côté ingestion. Trois contraintes du lien `file:` de Bun, détaillées dans `packages/db/README.md` :
 
@@ -81,7 +86,7 @@ Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"`. Le pa
                     │◀── api.teggrouter.com│   └───────────┬───────────┘
                     │  (users → outils     │               │
                     │   de coding)         │               │
-                    │  GET /health          │               │
+                    │  3 surfaces API       │               │
                     └─────────┬────────────┘               │
                               │ events usage                │
                               ▼                              ▼
@@ -91,12 +96,12 @@ Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"`. Le pa
                     │  - reçoit le webhook DodoPayments               │
                     │  - VALIDE le paiement et CRÉDITE le solde       │
                     │  - calcule la tranche, débite si réussie        │
-                    │  - health-check GET /health (LiteLLM)           │
+                    │  - check dispo fournisseur (gratuit)            │
                     │  - notifie le staff via Telegram                │
                     │  - envoie les e-mails transactionnels (Resend)  │
                     │  - archive prompts/réponses en R2               │
                     │  - seul service à écrire usage_events /         │
-                    │    credit_purchases / model_health_checks       │
+                    │    credit_purchases / provider_health_checks    │
                     └────────────────────────────────────────────────┘
 ```
 
@@ -165,7 +170,7 @@ Inchangé — `dodopayments` (SDK core), `@dodopayments/sveltekit` (`Checkout()`
 |---|---|---|
 | `resend` | SDK officiel Resend | SvelteKit (e-mails better-auth : reset de mot de passe staff, synchrones par nature) et service d'ingestion (confirmation d'achat, alerte de solde bas à 90%) |
 
-**Note** : `marketing_opt_in` (§5) conditionne le droit d'envoyer un e-mail marketing à un utilisateur, mais aucune interface de campagne (segmentation, envoi en masse) n'est conçue dans ce document — un envoi marketing se ferait pour l'instant manuellement (ex. export de la liste des `marketing_opt_in = true` puis envoi via le dashboard Resend), pas via une remote function `admin.remote.ts` dédiée. À concevoir séparément si le besoin devient récurrent.
+**Note** : `marketing_opt_in` (§5) conditionne le droit d'envoyer un e-mail marketing à un utilisateur, mais aucune interface de campagne (segmentation, envoi en masse) n'est conçue dans ce document — un envoi marketing se ferait pour l'instant manuellement (ex. export de la liste des `marketing_opt_in = true` puis envoi via le dashboard Resend), pas via une remote function admin dédiée. À concevoir séparément si le besoin devient récurrent.
 
 ### Notifications staff
 Pas de package dédié — un simple appel `fetch` vers l'API Bot Telegram (`POST https://api.telegram.org/bot<token>/sendMessage`) suffit, déclenché depuis une Inngest function côté service d'ingestion à la création d'un ticket ou d'un nouveau message.
@@ -174,11 +179,13 @@ Pas de package dédié — un simple appel `fetch` vers l'API Bot Telegram (`POS
 | Package | Rôle | Où |
 |---|---|---|
 | `inngest` (SDK TS) | Émission d'events (`inngest.send()`) | SvelteKit (émetteur uniquement) |
-| `inngest` (SDK TS, `serve()`) | Functions (usage, paiement, health-check, Telegram, e-mails) | Service d'ingestion uniquement |
+| `inngest` (SDK TS, `serve()`) | Functions (usage, paiement, disponibilité fournisseur, réconciliation, Telegram, e-mails) | Service d'ingestion uniquement |
 | `elysia`, runtime Bun | Serveur HTTP du service d'ingestion | Service d'ingestion |
 
 ### Modèles IA / routing
-LiteLLM Proxy (Docker) — inchangé, plus l'endpoint `/health` natif utilisé pour le monitoring (§8.1ter).
+LiteLLM Proxy (Docker) — **image officielle à version épinglée exactement**, surmontée d'un `Dockerfile` de trois lignes qui ajoute un driver Postgres pour le hook de solde. Rien n'est forké : un `config.yaml` et un fichier Python de hooks, qui est le point d'extension documenté du proxy. Trois surfaces exposées (§8.1).
+
+L'épinglage n'est pas de la prudence de principe. Les internes de LiteLLM sont porteurs et mesurés (§8.1bis) — il recalcule `total_tokens`, et ses deux chemins d'agrégation d'usage ne se comportent pas pareil. Une montée de version peut changer ça en silence, sur les chiffres qui décident de la facturation.
 
 ### Stockage objet (support + archivage des logs de prompts)
 | Package | Rôle |
@@ -274,19 +281,22 @@ apps/web/
 │   │   │   │                           #        getModelUptime, getModelPerformance
 │   │   │   ├── usage.remote.ts
 │   │   │   ├── support.remote.ts       # query/form utilisateur (créer ticket, envoyer message)
-│   │   │   ├── uploads.remote.ts
-│   │   │   ├── account.remote.ts       # query: getAccountSettings / command: updateMarketingOptIn, deleteAccount
+│   │   │   ├── attachments.remote.ts   # pièces jointes (l'upload passe par l'app, §8.5)
+│   │   │   ├── settings.remote.ts      # getAccountSettings / updateMarketingOptIn / deleteAccount
+│   │   │   ├── system-messages.remote.ts # lecture publique de la bannière/popup active (§5)
 │   │   │   ├── notifications.remote.ts # query: listNotifications / command: markAsRead
 │   │   │   ├── admin-billing.remote.ts # query: getBillingPolicy / command: applyBillingPolicy
 │   │   │   │                           #   requireAdminActor() strict — cette table porte le taux
 │   │   │   │                           #   d'achat, jamais visible d'un modérateur
-│   │   │   └── admin.remote.ts         # query: listUsers, getUserDetail, listPayments, getStats,
-│   │   │                               #        listSupportTickets, getSupportTicket
-│   │   │                               # command: banUser, unbanUser, addCreditAdjustment (additif
-│   │   │                               #        uniquement, raison obligatoire), toggleModel,
-│   │   │                               #        setPassword, replyToTicket, updateModelDoc,
-│   │   │                               #        exportUserData (réponse manuelle à une demande RGPD
-│   │   │                               #        via ticket support), sendAnnouncement
+│   │   │   └── admin-*.remote.ts       # le module admin unique du plan initial a été éclaté en
+│   │   │                               # cinq, par domaine plutôt que par rôle :
+│   │   │                               #   admin-users.remote.ts        (liste, détail, ban,
+│   │   │                               #                                 ajustement, export RGPD)
+│   │   │                               #   admin-staff.remote.ts        (liste staff, setPassword)
+│   │   │                               #   admin-support.remote.ts      (tickets, réponse, escalade)
+│   │   │                               #   admin-models.remote.ts       (toggles, fiche markdown)
+│   │   │                               #   admin-metrics.remote.ts      (stats, paiements)
+│   │   │                               #   admin-announcements.remote.ts (annonces, system_messages)
 │   │   ├── config/
 │   │   │   ├── integrations.ts         # config statique des outils supportés
 │   │   │   └── model-doc-template.md   # gabarit markdown pour une nouvelle fiche modèle
@@ -392,7 +402,7 @@ packages/db/
 │       ├── billing.ts                   # billing_pricing (grilles versionnées, append-only)
 │       ├── credits.ts                  # user_billing, credit_purchases, credit_adjustments
 │       ├── usage.ts                    # usage_events, litellm_keys
-│       ├── models.ts                   # models, model_docs, model_health_checks
+│       ├── models.ts                   # models, model_docs, provider_health_checks
 │       ├── support.ts                  # support_tickets, support_messages, support_attachments
 │       └── notifications.ts            # user_notifications, system_messages
 ├── migrations/                         # sortie drizzle-kit, lue sur disque au runtime
@@ -409,7 +419,8 @@ apps/ingestion/
 │   ├── env.ts                          # validation Zod de Bun.env (pas de $app/env hors Vite, §3)
 │   ├── inngest/                        # functions : sync-usage-events, send-purchase-confirmation,
 │   │                                   #   check-low-balance-and-notify, notify-support-telegram,
-│   │                                   #   health-check-models (cron), archive-prompt-log
+│   │                                   #   check-provider-health (cron), reconcile-spend-logs,
+│   │                                   #   archive-prompt-log
 │   └── db.ts                           # createDb(Bun.env.DATABASE_URL)
 └── package.json
 ```
@@ -428,8 +439,12 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 - **credit_purchases** — `id`, `user_id` (nullable, `set null`), `dodo_payment_id` (**unique** — les webhooks sont livrés *at-least-once*, sans cette contrainte un rejeu crédite deux fois), `amount_cents`, `credits_granted` (> 0), `status` (`pending`/`succeeded`/`failed`), `created_at`, `completed_at`
 - **credit_adjustments** — `id`, `user_id` (nullable, `set null`), `amount` (signé, ≠ 0), `label` (`gift`/`bonus`/`reconciliation`/`correction`), `reason` (obligatoire), `created_by`, `created_at`
 - **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`error`/`timeout`), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois), `pricing_id` (nullable, `set null` → `billing_pricing`), `created_at`. Le `request_id` sert aussi de clé vers le log brut du prompt/réponse en R2 (§8.7), pas de contenu de prompt en Postgres. `pricing_id` enregistre **quelle version de grille a produit `cost_credits`** : sans lui, un débit cesse d'être explicable au premier reprix — la ligne dit 16 crédits, la grille en vigueur en dit 18, et rien ne rappelle que les deux étaient justes au moment où elles ont été écrites
-- **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms` — alimentée par `GET /health` LiteLLM (§8.1ter)
-- **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent), `display_name`, `provider`, `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `sort_order`, `released_at`
+- **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms`. **C'est la table telle qu'elle existe aujourd'hui** : cinq fichiers la lisent ou l'écrivent (`models.remote.ts`, `admin-models.remote.ts`, le schéma, les deux scripts de seed). Elle devient **`provider_health_checks`** à l'Étape 6 — `id`, `checked_at`, `is_available`, `latency_ms`, **sans `model_slug`** — parce que le §8.1ter supprime les sondes par modèle, qui coûtaient une requête d'inférence facturée à chaque passage, et les remplace par un contrôle global du fournisseur plus un uptime dérivé de `usage_events`.
+
+  > ⚠️ **Tant que l'Étape 6 n'a pas tourné, c'est `model_health_checks` qui existe en base.** Une spec décrit ce qui n'existe pas encore — c'est la moitié de son travail — mais jamais au prix de cesser de décrire ce qui existe : les deux noms restent listés ici jusqu'à ce que la migration de renommage soit appliquée.
+- **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent), `display_name`, `provider`, `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `is_available`, `sort_order`, `released_at`, `created_at`, `updated_at`
+
+  **`is_active` et `is_available` sont deux choses différentes et doivent le rester.** `is_active` dit *publié au catalogue* — une décision commerciale. `is_available` dit *opérationnel en ce moment* — un constat technique, posé à la main depuis le back-office (§7.3). Les confondre ferait disparaître du catalogue un modèle temporairement en panne, et celui qui l'appelait depuis son éditeur n'aurait aucune explication ; séparés, il reste visible et marqué indisponible
   > ⚠️ **`models` ne porte aujourd'hui ni famille ni surface API.** Les cinq familles (claude, gpt, qwen, deepseek, glm) ne sont exprimables que par le texte libre `provider` ou par convention de nommage, et rien ne dit quelles surfaces un modèle accepte. À trancher avant de brancher les trois surfaces du §8.1 : soit deux colonnes explicites, soit l'acceptation que `ModelIntegrationTab` continue d'annoncer une seule URL de base pour tout le catalogue. Le seed contient par ailleurs gemini et llama, qui ne sont pas au catalogue voulu, et pas de glm.
 
 - **model_docs** — `model_slug` (FK), `content_md` (texte markdown, rendu via §8.10), `updated_at`, `updated_by`
@@ -437,7 +452,7 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 - **support_messages** — `id`, `ticket_id` (cascade), `author_type` (`user`/`staff`), `author_id` (nullable, `set null` : un compte supprimé laisse le fil lisible), `body`, `created_at`
 - **support_attachments** — `id`, `message_id` (cascade), `r2_key` (**unique**, clé de l'objet R2), `filename`, `content_type`, `size_bytes`, `created_at`
 - **billing_pricing** — `id`, `cauris_per_usd`, `cost_tiers` (JSONB), `sale_tiers` (JSONB), `note` (obligatoire), `created_by` (`set null`), `created_at`. **Append-only : la ligne la plus récente fait foi, aucune n'est jamais modifiée.** Écraser une grille en place rendrait inexplicables tous les débits déjà pointés dessus par `usage_events.pricing_id`. Les deux listes de tranches sont du JSONB et non des tables filles parce qu'une grille est une *valeur* — toujours lue entière, toujours écrite entière, jamais interrogée tranche par tranche ; l'éclater en lignes achèterait des clés étrangères qu'on ne suit jamais au prix d'un ordre à rétablir à chaque lecture. 🔒 `cauris_per_usd` et `cost_tiers` sont ce que **nous** payons : seul `admin-billing.remote.ts` lit cette table, derrière `requireAdminActor()`
-- **system_messages** — `id`, `kind` (`banner`/`popup`), `variant` (`info`/`warning`/`critical`), `title`, `body`, `is_active`, `starts_at`, `ends_at`, `created_by`, `created_at`. Global, donc **pas de `user_id`** — à distinguer d'une annonce, qui est personnelle et atterrit dans la cloche (§8.13). ✅ **Écart comblé des deux côtés** : `(admin)/admin/system-messages` gère cette table (§7.3) et `routes/+layout.svelte` la lit — `SystemBanner` au-dessus de chaque page, `PromoPopup` une fois par visiteur, pour les visiteurs anonymes comme pour les comptes connectés. La query publique n'est pas gardée et n'a pas à l'être : sa projection ne rend que les quatre colonnes affichées et ne retourne qu'une ligne active **et** dans sa fenêtre, si bien qu'une maintenance programmée pour une date non annoncée ne se lit pas depuis cet endpoint avant l'heure
+- **system_messages** — `id`, `kind` (`banner`/`popup`), `variant` (`info`/`warning`/`critical`), `title`, `body`, `is_active`, `starts_at`, `ends_at`, `created_by`, `created_at`. Global, donc **pas de `user_id`** — à distinguer d'une annonce, qui est personnelle et atterrit dans la cloche (§8.13). La table est écrite et lue des deux côtés : `(admin)/admin/system-messages` la gère (§7.3), `routes/+layout.svelte` la lit — `SystemBanner` au-dessus de chaque page, `PromoPopup` une fois par visiteur, pour les visiteurs anonymes comme pour les comptes connectés. La query publique n'est pas gardée et n'a pas à l'être : sa projection ne rend que les quatre colonnes affichées et ne retourne qu'une ligne active **et** dans sa fenêtre, si bien qu'une maintenance programmée pour une date non annoncée ne se lit pas depuis cet endpoint avant l'heure
 - **user_notifications** — `id`, `user_id`, `type` (`credit_adjustment`/`purchase_confirmation`/`announcement`), `title`, `body`, `related_id`, `read_at` (nullable), `created_at` — alimente la cloche de notifications de l'utilisateur ; couvre les ajustements de crédit, les confirmations de recharge, et les annonces diffusées par un admin (`sendAnnouncement`)
 
 > **Note sur le calcul du coût en crédits** (rappel) : le coût se calcule chez nous, depuis le total de tokens de la requête appliqué à la grille en vigueur (§8.1bis). Il n'y a aucun champ de coût à lire dans la réponse du fournisseur. `cost_credits` reste `null` quand la requête a échoué — elle n'est alors pas facturée par le fournisseur non plus — ou quand sa tranche n'a pas pu être résolue, cas laissé à un humain plutôt que deviné.
@@ -446,7 +461,7 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 
 **Colonnes de crédits en `numeric(20, 6)`, jamais `float`** — vérifié en base : `100 - 0.15 - 0.4 - 0.3` donne `99.150000` en `numeric` contre `99.14999999999999` en `double precision`. Drizzle renvoie un `numeric` sous forme de chaîne : l'arithmétique se fait en SQL ou via `decimal.js`, jamais dans un `number` JS.
 
-Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même transaction, uniquement quand la requête a réussi (`status: "completed"` chez le fournisseur) — pas de hold, ce qui reflète leur propre fonctionnement : ils vérifient un minimum avant de démarrer, pas une réservation. **Cette écriture-là reste réservée au service d'ingestion.** Exception explicite et volontaire : `addCreditAdjustment` écrit `credit_adjustments` et met à jour `balance` directement depuis `admin.remote.ts` côté SvelteKit — ce n'est ni un webhook ni un traitement asynchrone, mais une action admin authentifiée et synchrone, donc sans contradiction avec le principe du §2.
+Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même transaction, uniquement quand la requête a réussi (`status: "completed"` chez le fournisseur) — pas de hold, ce qui reflète leur propre fonctionnement : ils vérifient un minimum avant de démarrer, pas une réservation. **Cette écriture-là reste réservée au service d'ingestion.** Exception explicite et volontaire : `addCreditAdjustment` écrit `credit_adjustments` et met à jour `balance` directement depuis `admin-users.remote.ts` côté SvelteKit — ce n'est ni un webhook ni un traitement asynchrone, mais une action admin authentifiée et synchrone, donc sans contradiction avec le principe du §2.
 
 **Horodatages** : `timestamptz` sur toutes nos tables. Les quatre tables better-auth restent en `timestamp` sans fuseau — leur fichier est généré et ce choix ne nous appartient pas. Hétérogénéité assumée : du `timestamp` sans fuseau sur des données de facturation est un problème bien pire.
 
@@ -459,7 +474,7 @@ Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même
 - `hooks.server.ts` : session + check `banned` → `/banned`.
 - **Vérifié avant d'ouvrir l'inscription** : `role` et `banned` ne sont pas renseignables depuis le corps d'une requête. `role` est refusé explicitement (`FIELD_NOT_ALLOWED`) à l'inscription comme à `update-user` ; `banned` n'est pas accepté comme champ du tout. Un compte banni ne peut pas se débannir.
 - Le consentement marketing se demande à l'inscription, **case décochée**, et reste modifiable dans les réglages. `(app)/settings` permet aussi de **changer son mot de passe** (ancien exigé, autres sessions révoquées) — ce qui ne remplace pas la réinitialisation ci-dessous, qui sert précisément quand l'ancien n'est plus connu.
-- ✅ **Les deux manques du §6.1 sont comblés**, sans attendre Resend : l'adaptateur `lib/server/email` a un driver local qui **écrit le message dans un fichier** (`LOCAL_MAIL_DIR`, `.mail/` par défaut) au lieu de l'envoyer. Un lien de réinitialisation qui défile dans un terminal est un lien inutilisable — le fichier est ce qui rend le parcours praticable, et testable de bout en bout.
+- **Réinitialisation et vérification d'adresse fonctionnent sans Resend** : l'adaptateur `lib/server/email` a un driver local qui **écrit le message dans un fichier** (`LOCAL_MAIL_DIR`, `.mail/` par défaut) au lieu de l'envoyer. Un lien de réinitialisation qui défile dans un terminal est un lien inutilisable — le fichier est ce qui rend le parcours praticable, et testable de bout en bout.
   - **Réinitialisation** : `/forgot-password` → `/reset-password?token=…`. La réponse est **identique pour une adresse connue et inconnue**, et `advanced.backgroundTasks.handler` est configuré pour que les deux branches coûtent le même temps — sans lui, `sendResetPassword` est attendu dans un cas et pas dans l'autre, et l'écart se mesure. Jeton à usage unique, 1 h, sessions révoquées. Fonctionne aussi pour un compte staff, ce qui est la seule voie de retour d'un admin qui a perdu son mot de passe.
   - **Vérification d'adresse** : envoyée à l'inscription. `requireEmailVerification` reste **volontairement désactivé** — l'imposer pendant que le courrier part dans un fichier enfermerait dehors un compte qui vient peut-être de payer. À rebasculer le jour où `RESEND_API_KEY` existe, en retestant les deux branches de l'inscription.
   - ⚠️ **Asymétrie assumée** : `/signup` répond toujours `USER_ALREADY_EXISTS`, donc l'inscription reste un oracle d'existence de compte pour la même liste d'adresses que `/forgot-password` refuse de confirmer. C'est `requireEmailVerification` qui ferme aussi cette porte — les deux décisions sont la même décision.
@@ -482,58 +497,36 @@ Le débit d'usage (`balance` et insertion `usage_events`) se fait dans une même
 | Route | Contenu |
 |---|---|
 | `/` | Accueil |
-| `/pricing` | Forfaits, **la grille de tranches**, lien politique de remboursement. Le tableau « coût par million de tokens » (colonnes Input/Output) est à supprimer : il affirme une proportionnalité au token qui n'existe pas |
+| `/pricing` | Forfaits, crédits par dollar, **la grille de tranches**, lien politique de remboursement. **Aucun tarif au token** — ni tableau « coût par million de tokens », ni colonnes Input/Output : le prix ne dépend que de la tranche où tombe le total de tokens, et afficher une proportionnalité au token annoncerait une facturation qui n'existe pas. C'est aussi la page qui porte l'argument de la tranche (§1) : une requête de 90 000 tokens coûte le prix d'une de 15 000 |
 | `/refund-policy` | Aucun remboursement possible |
-| `/terms` | CGU/CGV, rédigées sous une juridiction internationale (aucun pays spécifié). **Deux clauses à corriger**, et ce sont des engagements contractuels, pas de la formulation : « charge your credit balance for what that provider reports » est faux ; et « a change never affects credits you already hold » ne tient pas sous une grille que nous fixons — un reprix change ce qu'achète un crédit déjà payé. Décision : **pas de grand-père**, et les CGV le disent franchement, avec préavis dans la cloche. Figer la grille par achat aurait transformé le solde en pile de lots FIFO et contredit le « solde mutable, pas une somme » du §5 |
+| `/terms` | CGU/CGV, rédigées sous une juridiction internationale (aucun pays spécifié). Deux clauses sont des **engagements contractuels** et se rédigent au mot près, pas à la formulation approchante : **(1)** le débit porte sur **la grille de tranches teggrouter en vigueur** appliquée au total de tokens de la requête, jamais sur un montant rapporté par un tiers ; **(2) pas de grand-père** — un reprix s'applique aux crédits déjà détenus, les CGV le disent franchement et le préavis passe par la cloche. Figer la grille par achat transformerait le solde en pile de lots FIFO et contredirait le « solde mutable, pas une somme » du §5 |
 | `/privacy` | Politique de confidentialité + mentions légales (RGPD), même approche de juridiction internationale — inclut explicitement que les prompts/réponses ne servent pas à l'entraînement de modèles, et mentionne les droits de suppression de compte et d'export de données |
 | `/fair-use-policy` | Politique de fair use (pas de liste de contenus interdits — usage raisonnable de la plateforme) |
-| `/faq` | Questions fréquentes, y compris « Mes prompts servent-ils à entraîner des modèles ? Non. » ⚠️ Cette réponse-là engage **au nom d'un tiers** dont la réponse contient `"store": true` et `prompt_cache_retention: "24h"` — sa politique de rétention et d'entraînement doit être obtenue par écrit avant publication. Et « How is a request priced? » est à réécrire entièrement : elle se vante aujourd'hui de l'absence de la chose qu'on vient de construire |
+| `/faq` | Questions fréquentes. « Comment une requête est-elle facturée ? » expose la grille de tranches et son assiette (§8.1bis) — total de tokens, tranche, prix fixe — et dit qu'aucun montant n'est lu chez le fournisseur. ⚠️ « Mes prompts servent-ils à entraîner des modèles ? Non. » engage **au nom d'un tiers** dont la réponse contient `"store": true` et `prompt_cache_retention: "24h"` — sa politique de rétention et d'entraînement doit être obtenue par écrit avant publication |
 | `/models` | Catalogue façon OpenRouter |
-| `/models/[slug]` | Fiche modèle : description longue rendue depuis `model_docs.content_md` (markdown, gabarit prérempli), puis onglets Pricing (note + docs de référence), Uptime, Performance, Integration. L'onglet Pricing porte aujourd'hui le texte « you are charged what the upstream provider reports », à remplacer par la grille |
+| `/models/[slug]` | Fiche modèle : description longue rendue depuis `model_docs.content_md` (markdown, gabarit prérempli), puis onglets Pricing (note + docs de référence), Uptime, Performance, Integration. **L'onglet Uptime se calcule depuis `usage_events`, pas depuis une sonde** (§8.1ter) : la page doit le dire, parce qu'un uptime mesuré sur le trafic réel ne veut pas dire la même chose qu'un uptime mesuré par sondage, et qu'un modèle sans trafic affiche « Not measured » plutôt que 100 %. L'onglet Pricing affiche **la grille de tranches** et la `pricing_note` du modèle — jamais un prix au token, jamais un montant rapporté par le fournisseur |
 | `/docs/integrations` | Index des outils — priorité MVP : **Codex, Cursor, Zed** en premier, puis les autres |
 | `/docs/integrations/[tool]` | Guide par outil |
 
-> 🛑 **Le passage à la facturation par tranche rend faux du texte déjà écrit et déjà en ligne.**
-> Relevé exhaustivement, parce qu'une seule de ces phrases oubliée contredit la grille depuis une
-> page publique.
->
-> La phrase *« on facture ce que le fournisseur rapporte, nous ne calculons rien »* existe en
-> **cinq exemplaires** : `(marketing)/pricing/+page.svelte`, `(marketing)/faq/+page.svelte`,
-> `components/models/ModelPricingTab.svelte`, `(marketing)/terms/+page.svelte` et
-> `(app)/usage/+page.svelte`. Les quatre premières la présentent même comme un avantage.
->
-> Un **tarif au token explicite** : le tableau « cost per million tokens », colonnes Input/Output,
-> dans `(marketing)/pricing/+page.svelte`. Les huit `pricing_note` du seed disent la même chose et
-> doivent être réécrits — le seed utilise `.onConflictDoNothing()`, donc les relancer ne suffira
-> pas sur une base déjà remplie.
->
-> **L'ancienne règle inscrite dans l'UI** : `components/usage/UsageSummary.svelte` (« arrived
-> without a cost from the provider and were not charged ») et la convention du tiret cadratin de
-> `UsageTable.svelte`. L'absence de coût fournisseur n'est plus un motif de non-débit.
->
-> **Les forfaits changent de valeur** : `lib/config/packs.ts` porte 6 500 / 18 000 / 33 000 et doit
-> passer à 8 000 / 20 000 / 34 000. Aucun achat réel n'existe encore, donc
-> `credit_purchases.credits_granted` n'a aucun historique à réconcilier : c'est le seul moment où
-> ce changement est gratuit. Le commentaire du fichier interdit par ailleurs de publier un taux par
-> dollar alors que deux pages en affichent un — avec 320 / 333 / 340 la progression est croissante,
-> donc l'afficher devient légitime et c'est l'interdiction qu'il faut retirer.
->
-> **Fuite à corriger au passage** : `getModel(slug)` dans `models.remote.ts` fait un `db.select()`
-> sans projection et expédie `litellm_model_name`, `is_active`, `reference_docs` et les
-> horodatages à un visiteur anonyme. `listModels()` projette correctement — c'est le modèle à
-> suivre.
->
-> Enfin, `(marketing)/home.e2e.ts` vérifie des chaînes exactes de l'accueil et cassera avec la
-> réécriture.
+> **Règle transverse à toute surface publique.** Aucune page, aucun onglet, aucune `pricing_note`
+> et aucun texte d'interface n'annonce un prix au token, ni une facturation « au montant rapporté
+> par le fournisseur ». Le prix d'une requête est la valeur de sa tranche (§8.1bis), et l'absence
+> d'un coût fournisseur n'est jamais un motif de non-débit. Une seule phrase oubliée contredit la
+> grille depuis une page publique : la reprise du texte déjà en ligne est donc suivie comme une
+> étape à part entière, avec son inventaire fichier par fichier — **Étape 5ter**, Partie III.
 
 ### 7.2 Zone utilisateur
 | Route | Contenu |
 |---|---|
-| `(auth)/login` | Google |
+| `(auth)/login` | Email + mot de passe, et Google quand il est configuré (§6.1) |
+| `(auth)/signup` | Inscription par email, consentement marketing décoché par défaut |
+| `(auth)/forgot-password` | Demande de réinitialisation — réponse identique pour une adresse connue ou inconnue |
+| `(auth)/reset-password` | Consommation du jeton, usage unique, 1 h, sessions révoquées |
+| `(auth)/verify-email` | Retour du lien de vérification d'adresse. `requireEmailVerification` reste désactivé (§6.1), donc la page confirme sans conditionner l'accès |
 | `(app)/dashboard` | Solde, activité, raccourcis |
 | `(app)/credits` | Solde + historique **unifié** (achats DodoPayments et ajustements admin libellés cadeau/bonus/réconciliation) |
 | `(app)/credits/buy` | Achat, rappel politique de remboursement |
-| `(app)/usage` | Usage personnel filtrable. Le chapô affirme que les chiffres viennent de la comptabilité du fournisseur — faux. **Report assumé** : la table garde les colonnes Tokens et Crédits côte à côte sans colonne Tranche, alors que leur rapport varie de 1 à 10 au sein d'une même tranche. C'est un motif de ticket support connu et accepté, pas un oubli |
+| `(app)/usage` | Usage personnel filtrable. Le chapô nomme la source des chiffres : **la grille de tranches teggrouter appliquée au total de tokens de chaque requête**, et non la comptabilité du fournisseur. **Report assumé** : la table garde les colonnes Tokens et Crédits côte à côte sans colonne Tranche, alors que leur rapport varie de 1 à 10 au sein d'une même tranche. C'est un motif de ticket support connu et accepté, pas un oubli |
 | `(app)/api-keys` | Gestion des clés |
 | `(app)/settings` | Opt-in e-mails marketing (`marketing_opt_in`), suppression de compte en libre-service (révocation des clés LiteLLM, crédits restants forfaités — pas de remboursement), lien vers le support pour une demande d'export de données |
 | `(app)/support` | Tickets — l'utilisateur écrit, le staff répond depuis `(admin)` |
@@ -554,29 +547,58 @@ La cloche de notifications (ajustements de crédit, confirmations de recharge, a
 | `(admin)/admin/users/[userId]` | admin | Détail utilisateur, ban/unban, ajustement de crédit (additif, raison + libellé obligatoires), export des données (`exportUserData`) en réponse à une demande RGPD reçue par ticket support |
 | `(admin)/admin/payments` | admin | Liste des paiements |
 | `(admin)/admin/stats` | admin | Stats globales |
-| `(admin)/admin/models` | admin (édition), moderator (lecture) | Liste des modèles, bascule active/inactive (admin) |
+| `(admin)/admin/models` | admin (édition), moderator (lecture) | Liste des modèles, et **deux bascules distinctes** (admin) : `is_active` (publié au catalogue) et `is_available` (opérationnel en ce moment). L'écran doit les distinguer sans ambiguïté — elles n'ont ni la même cause ni le même effet, et les intervertir retire un modèle du catalogue au lieu de le signaler en panne |
 | `(admin)/admin/models/[slug]/edit` | admin | Éditeur de fiche modèle : textarea markdown (prérempli avec `model-doc-template.md` à la création) + prévisualisation en direct |
 | `(admin)/admin/system-messages` | admin | Bannière/popup globale (`system_messages`) — **treizième route, hors de la liste d'origine** : le §5 notait que la table existait sans écran, donc `SystemBanner`/`PromoPopup` affichaient une table que personne ne pouvait remplir. L'écran existe et le rendu public aussi (`SystemBanner`/`PromoPopup` dans le layout racine), ce que la page annonce avant chaque activation plutôt qu'après |
 | `(admin)/admin/billing` | admin | **Quatorzième route.** Évaluateur de rentabilité : saisie du taux cauri/$ et de la grille de coûts fournisseur, marge visée (défaut **45 %**, pas davantage — la politique est celle des tarifs bas), grille de vente recommandée puis éditable ligne par ligne avec recalcul à chaque frappe. Affiche par tranche le coût retenu, le seuil de rentabilité, la marge sur chacun des trois forfaits et les **cauris par crédit** ; globalement la marge la plus fine, la réserve de cauris à tenir pour les crédits en circulation et le montant retirable en sécurité. **Appliquer** écrit une nouvelle version de `billing_pricing` après confirmation nommant la conséquence. Admin strictement — un modérateur n'approche jamais le taux d'achat |
-| `(admin)/admin/settings/security` | admin **et modérateur** | Mot de passe (`changePassword`, sessions tierces révoquées) et TOTP. Ouvert aux deux rôles parce que la 2FA est obligatoire pour les deux et que la garde du layout y redirige. La réinitialisation du mot de passe d'un *autre* membre du staff (`admin.setUserPassword`, §6.2) n'est pas faite : elle demande un écran de liste du staff et la statement `user: ['set-password']`, et accorder la statement sans l'écran élargirait la surface d'auth pour rien |
+| `(admin)/admin/settings/security` | admin **et modérateur** | Mot de passe (`changePassword`, sessions tierces révoquées) et TOTP. Ouvert aux deux rôles parce que la 2FA est obligatoire pour les deux et que la garde du layout y redirige. La réinitialisation du mot de passe d'un *autre* membre du staff se fait depuis `/admin/staff`, pas ici |
+| `(admin)/admin/staff` | admin | **Quinzième route.** Liste du staff et réinitialisation du mot de passe d'un modérateur (`admin.setUserPassword`). La capacité tient en trois pièces qui doivent exister ensemble — l'écran, `admin-staff.remote.ts`, et `user: ['set-password']` dans `permissions.ts` : accorder la statement sans l'écran élargirait la surface d'auth pour rien. Un admin ne réinitialise **pas** le mot de passe d'un autre admin (§8.11) : entre pairs c'est de l'usurpation, et `/forgot-password` fonctionne pour un compte staff |
 
 ### 7.4 Endpoints HTTP classiques
 `api/checkout` et **`api/auth/[...all]/+server.ts`**.
 
-> ⚠️ **Correction.** Cette section a affirmé un temps que la route d'auth était inutile, `svelteKitHandler` couvrant déjà `/api/auth/*`. C'était vérifié **en développement uniquement**, et c'est faux : dans un build de production, tous ces chemins répondent **404** — inscription, connexion et lecture de session tombent au premier déploiement. La route explicite se comporte identiquement dans les deux environnements, ce qui est la seule propriété qui compte. `hooks.server.ts` ne fait plus que peupler la session.
+> ⚠️ **`api/auth/[...all]/+server.ts` n'est pas optionnelle.** `svelteKitHandler` semble déjà couvrir `/api/auth/*`, mais cela ne se vérifie **qu'en développement** : dans un build de production, tous ces chemins répondent **404** — inscription, connexion et lecture de session tombent au premier déploiement. La route explicite se comporte identiquement dans les deux environnements, ce qui est la seule propriété qui compte. `hooks.server.ts` ne fait plus que peupler la session.
 
 ## 7bis. Composants (par domaine)
 
-- **`ui/`** : inchangé (`Button`, `Dialog`, `Popover`, `Table`, `Badge`, `Toast`, `Pagination`, `DateRangePicker`, `Skeleton`, `Tabs`)
-- **`credits/`** : `BalanceCard`, `BalanceHistoryTable` (achats + ajustements unifiés), `PackSelector`, `UsageChart`, `UsageFilterBar`, `RefundPolicyNotice`
-- **`models/`** : `ModelCatalogGrid`, `ModelCard`, `ModelSearchBar`, `ModelDetailHeader`, `ModelDescriptionBody` (rendu `content_md`), `ModelPricingTab`, `ModelUptimeTab`, `ModelPerformanceTab`, `ModelIntegrationTab`
-- **`integrations/`** : `IntegrationsSidebarNav`, `ToolCard`, `InstallStep`, `ConfigStep`, `ConfigSnippet`, `VerifyStep`, `GuidePagerNav`
-- **`api-keys/`** : inchangé
-- **`support/`** : `TicketList`, `TicketThread`, `MessageComposer`, `AttachmentUploader` (partagés entre `(app)` et `(admin)`, avec un mode `readOnlyContext` selon le côté)
+Inventaire réel, et non la décomposition envisagée avant la construction — voir la note plus bas
+pour ce qui a été volontairement replié. Chaque composant de `ui/` est accompagné de sa story.
+
+- **`ui/`** : `Button`, `Dialog`, `Popover`, `Table`, `Badge`, `Toast` (plus `toasts.svelte.ts`, le
+  magasin en runes qui les pilote), `Pagination`, `DateRangePicker`, `Skeleton`, `Tabs`
+- **`layout/`** : `Navbar`, `AppNav`, `NavLink`, `Logo`, `UserMenu`, `ThemeToggle`, `Footer`,
+  `SystemBanner`, `PromoPopup`, `AdminSidebar` (items visibles selon le rôle)
+- **`auth/`** : `AuthForm` — un seul formulaire pour connexion, inscription, demande de
+  réinitialisation et changement de mot de passe. Il porte notamment la branche `429`, sans
+  laquelle un refus pour cause de débit s'affiche comme un mauvais mot de passe
+- **`legal/`** : `LegalPage` — gabarit commun aux cinq pages juridiques, porteur du bandeau
+  « draft — not reviewed by counsel »
+- **`credits/`** : `BalanceCard`, `BalanceHistoryTable` (achats + ajustements unifiés)
+- **`usage/`** : `UsageChart`, `UsageFilterBar`, `UsageSummary`, `UsageTable`
+- **`models/`** : `ModelDetail`, `ModelPricingTab`, `ModelUptimeTab`, `ModelPerformanceTab`,
+  `ModelIntegrationTab`
+- **`integrations/`** : `ConfigSnippet`
+- **`api-keys/`** : `ApiKeyTable`, `RevealedKey` (le secret montré une fois et jamais restocké)
+- **`support/`** : `TicketList`, `TicketThread`, `TicketStatusBadge`, `MessageComposer`,
+  `AttachmentUploader`, `AttachmentList` — partagés entre `(app)` et `(admin)`
 - **`notifications/`** : `NotificationBell`, `NotificationList`, `NotificationItem`
-- **`settings/`** : `MarketingOptInToggle`, `DeleteAccountDialog` (confirmation explicite, rappel de la perte des crédits restants)
-- **`admin/`** : `UserTable`, `UserDetailPanel`, `PaymentsTable`, `GlobalStatsCards`, `UsageByModelChart`, `TopUsersTable`, `ModelToggleRow`, `PricingNoteEditForm`, `ReferenceDocsEditForm`, `ModelDocEditor` (textarea + preview mdsvex), `AdminTicketThread` (+ action « Signaler à un admin » pour le modérateur), `CreditAdjustmentForm` (montant, libellé, raison obligatoire), `ExportUserDataButton`, `AnnouncementComposer`, `TotpEnrollDialog`
-- **`layout/`** : `Navbar`, `SystemBanner`, `PromoPopup`, `UserMenu`, `Footer` (liens légaux + remboursement), `AdminSidebar` (items visibles selon le rôle)
+- **`settings/`** : `MarketingOptInToggle`, `ChangePasswordForm`, `DeleteAccountDialog`
+- **`admin/`** : `UserTable`, `UserDetailPanel`, `StaffTable`, `ResetStaffPasswordDialog`,
+  `PaymentsTable`, `GlobalStatsCards`, `OverviewStats`, `QueueSummary`, `UsageByModelChart`,
+  `TopUsersTable`, `ModelToggleRow`, `PricingNoteEditForm`, `ReferenceDocsEditForm`,
+  `ModelDocEditor`, `AdminTicketThread`, `TicketContextPanel`, `CreditAdjustmentForm`,
+  `ExportUserDataButton`, `AnnouncementComposer`, `SystemMessageForm`, `TotpEnrollDialog`
+
+> ⚠️ **Treize composants planifiés ici n'ont jamais été écrits, et c'est une décision, pas un
+> oubli.** Le catalogue (`ModelCatalogGrid`, `ModelCard`, `ModelSearchBar`, `ModelDetailHeader`,
+> `ModelDescriptionBody`) et les guides d'intégration (`IntegrationsSidebarNav`, `ToolCard`,
+> `InstallStep`, `ConfigStep`, `VerifyStep`, `GuidePagerNav`) sont rendus directement par leurs
+> pages, avec le `Table` de `ui/` pour la liste dense ; `PackSelector` et `RefundPolicyNotice`
+> vivent dans les pages qui les utilisent. Extraire un composant qui n'a qu'un appelant ajoute un
+> fichier et une indirection sans rien factoriser.
+>
+> Un inventaire qui ment envoie chercher des fichiers absents : **quand cette liste et le disque
+> divergent, c'est `apps/web/src/lib/components/` qui fait foi**, et c'est la liste qu'on corrige.
 
 ## 8. Intégrations externes — détail
 
@@ -612,6 +634,25 @@ beaucoup de revendeurs — mais le taux cauri/$ et la grille de coûts le resten
 - callback de succès — transmet `{request_id, model, input_tokens, output_tokens, tool_usage,
   latency, status}` au service d'ingestion, qui applique la tranche. **Depuis le payload brut**,
   pas depuis l'objet normalisé, pour la raison mesurée au §8.1bis.
+
+**Le hook de solde lit Postgres directement**, avec un timeout court (~250 ms), et **refuse** en
+cas d'échec. Pas via le service d'ingestion : le §2 le définit comme le point d'entrée de
+l'asynchrone, et y accrocher une lecture synchrone ferait dépendre chaque requête d'inférence d'un
+service conçu pour du travail de fond. Refuser est le bon défaut ici — Postgres injoignable veut
+dire que la plateforme entière est à terre, personne ne peut même se connecter au site, et servir
+de l'inférence dans ce cas revient à la donner sans pouvoir la débiter.
+
+**Format des clés : `sk-tgr_…`.** Le préfixe `sk-` satisfait les outils qui le valident avant même
+d'appeler l'API — plusieurs supposent une clé OpenAI — et `tgr_` marque l'origine dans un log ou un
+gestionnaire de mots de passe. ⚠️ `lib/config/integrations.ts` annonce `tgr_your_key_here` à deux
+endroits : faux dans les deux cas. Reste à vérifier que LiteLLM accepte qu'on lui impose le format ;
+son `/key/generate` prend un paramètre `key` dans certaines versions, ce qui permettrait de frapper
+la clé nous-mêmes sans rien changer à la propriété « le secret n'est jamais stocké ».
+
+> 🛑 **Ne jamais poser de `max_budget` sur une clé.** LiteLLM le ferait respecter en dollars
+> calculés depuis sa propre table de prix publics, qui ne sait rien des cauris ni des tranches. Des
+> requêtes seraient refusées pour un motif que personne ne pourrait relier à un solde teggrouter.
+> Le seul contrôle de dépense de la plateforme est le `async_pre_call_hook` ci-dessus.
 
 ### 8.1bis Calcul du coût en crédits à chaque requête
 
@@ -685,6 +726,17 @@ Trois faits, tous porteurs :
 > différence de comportement entre les deux chemins est exactement le genre de détail qui aurait
 > fait perdre la facturation si nous en avions dépendu.
 
+> ⚠️ **Question ouverte, et angle mort connu : ce que le callback de succès reçoit exactement.**
+> Pour une requête Responses, on ne sait pas encore s'il reçoit le payload brut, l'objet converti,
+> ou les deux — et c'est là que se joue la récupération de `tool_usage`. À mesurer contre un proxy
+> réel avant l'Étape 6, pas à supposer.
+>
+> Ce qui rend la question sérieuse, c'est que **l'alerte de divergence ci-dessus ne rattrape pas ce
+> cas**. Elle compare le `total_tokens` annoncé à `input + output`, donc elle voit ce que le
+> fournisseur compte *dans* `usage` — elle ne voit rien d'un bloc `tool_usage` qui ne nous serait
+> jamais parvenu. On sous-facturerait en silence, et le seul filet restant serait la réconciliation
+> périodique contre leur facture.
+
 #### Quand débiter
 
 Débit **uniquement** sur une requête réussie (`status: "completed"`), dans la même transaction que
@@ -704,15 +756,43 @@ Non résolues, et elles portent sur des chiffres :
    `max_output_tokens`.
 3. **`web_search.num_requests`** — ce n'est pas un compte de tokens ; facturé à part ?
 
-### 8.1ter Health-check des modèles (sans coût)
-Le cron Inngest de santé (§8.4) lit l'endpoint `/health` de LiteLLM et écrit dans `model_health_checks` (`is_available`, `latency_ms`).
+### 8.1ter Disponibilité des modèles
 
-> **Correction — cette section reposait sur trois affirmations fausses**, vérifiées dans la documentation LiteLLM :
-> 1. **`/health` n'est pas gratuit.** Il *« runs a real test request against every configured model, so it costs a few tokens per model »*. À 5 minutes × N modèles, c'est le plus gros consommateur récurrent de la plateforme.
-> 2. **Il ne renvoie pas `{"ok": true}`** mais `{healthy_endpoints: […], unhealthy_endpoints: […]}` — heureusement, sinon une table clé par `model_slug` serait impossible à remplir depuis un booléen agrégé. `?model=<nom>` permet de cibler un modèle.
-> 3. **Il exige une clé valide.** `LITELLM_HEALTH_URL` seul ne suffit pas (§11).
+**Aucune sonde synthétique par modèle.** Trois mécanismes complémentaires la remplacent, dont
+aucun ne coûte une requête d'inférence.
+
+1. **L'uptime dérivé du trafic réel.** `usage_events` porte déjà un `status`
+   (`success`/`error`/`timeout`) par requête. L'uptime affiché sur `/models` et `/models/[slug]`
+   se calcule depuis là. C'est gratuit, et c'est plus honnête qu'une sonde : ce qu'on montre est
+   ce que les utilisateurs ont réellement vécu. Un modèle sans trafic affiche « Not measured »,
+   ce que l'UI sait déjà faire.
+2. **Un contrôle global de disponibilité du fournisseur**, `GET <PROVIDER_HEALTH_URL>` renvoyant
+   `{"ok": true}`. Un check standard, sans inférence, donc sans coût. Il répond à « le
+   fournisseur est-il joignable », pas à « quel modèle est en panne ». Historisé dans
+   `provider_health_checks` (§5).
+3. **Un toggle manuel** `models.is_available` dans le back-office (§7.3), pour déclarer un modèle
+   indisponible **avant** que le trafic ne le constate.
+
+> 🛑 **Pourquoi pas le `/health` de LiteLLM** — vérifié dans sa documentation, puis chiffré.
+> 1. **Il n'est pas gratuit.** Il *« runs a real test request against every configured model, so
+>    it costs a few tokens per model »*. Sous la tarification par tranche (§8.1bis), chacune de
+>    ces requêtes tombe en Express à 2,7 cauris. À 10 modèles et 5 minutes d'intervalle, cela
+>    fait 2 880 requêtes par jour, soit **7 776 cauris — environ 466 $ par mois**, la marge de
+>    plus de 1 000 $ de ventes dépensée en sondes.
+> 2. **`background_health_checks` ne corrige pas ça**, malgré les apparences. L'option rend la
+>    *lecture* gratuite en servant un résultat en cache ; le proxy continue d'échantillonner pour
+>    de vrai à chaque intervalle. C'est l'échantillonnage qui coûte, pas la lecture.
+> 3. **Il ne renvoie pas `{"ok": true}`** mais `{healthy_endpoints: […], unhealthy_endpoints: […]}`,
+>    et **il exige une clé valide**.
 >
-> **Le bon montage** : activer `general_settings.background_health_checks: true` et `health_check_interval: 300` côté LiteLLM. Le proxy échantillonne alors lui-même toutes les 5 minutes et `/health` sert le résultat en cache — le cron Inngest ne fait plus que lire. `/health/readiness` et `/health/liveliness` sont les endpoints réellement gratuits, mais ils ne donnent aucune information par modèle.
+> `/health/readiness` et `/health/liveliness` restent réellement gratuits et servent à surveiller
+> le proxy lui-même, mais ils ne donnent aucune information par modèle.
+
+> 🔒 **`PROVIDER_HEALTH_URL` porte le domaine du fournisseur, et la spec ne cite jamais sa
+> valeur.** Un nom de modèle n'identifie pas le fournisseur — beaucoup de revendeurs servent les
+> mêmes — mais un nom de domaine, si, et de là sa grille tarifaire publique donne le taux cauri/$
+> que le §8.1bis protège. Même règle pour toute page de statut publique : l'état s'affiche, la
+> cible du contrôle non.
 
 ### 8.2 DodoPayments — strictement un processeur de paiement
 Inchangé.
@@ -721,9 +801,10 @@ Inchangé.
 Émis depuis SvelteKit : `credit_purchase.initiated`, `support_ticket.created`, `support_message.created` (côté utilisateur). Consommés côté service d'ingestion par des functions dédiées : synchronisation d'usage, confirmation d'achat, notification Telegram, alerte de solde bas.
 
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
-- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `health-check-models` (cron), `archive-prompt-log`.
-- Webhook DodoPayments, intégration LiteLLM (usage), health-checks via `/health`.
-- Seul service à écrire `usage_events`, `credit_purchases`, `model_health_checks`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
+- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `archive-prompt-log`.
+- **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale.
+- Webhook DodoPayments, intégration LiteLLM (usage), contrôle de disponibilité du fournisseur (§8.1ter — **pas** le `/health` de LiteLLM, qui coûte une requête d'inférence par modèle).
+- Seul service à écrire `usage_events`, `credit_purchases`, `provider_health_checks`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
 
 ### 8.5 Stockage objet (R2) — uploads support
 
@@ -755,7 +836,7 @@ Décision actée : le contenu complet des prompts et réponses (pas seulement le
 Une Inngest function (`notify-support-telegram`) écoute `support_ticket.created`/`support_message.created`, et envoie un message via `POST https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/sendMessage` vers `TELEGRAM_STAFF_CHAT_ID` (un groupe ou canal Telegram partagé par le staff). Pas de SDK nécessaire, un simple appel HTTP suffit.
 
 ### 8.10 Rendu des fiches modèles (mdsvex)
-`lib/server/content/render-model-doc.ts` compile `model_docs.content_md` en HTML via le pipeline markdown de mdsvex (mode markdown seul, pas de composants Svelte dynamiques — voir §3 pour la justification). Utilisé à l'identique par `models.remote.ts` (`query getModelDoc`, page publique) et par `admin.remote.ts` (prévisualisation dans `ModelDocEditor`).
+`lib/server/content/render-model-doc.ts` compile `model_docs.content_md` en HTML via le pipeline markdown de mdsvex (mode markdown seul, pas de composants Svelte dynamiques — voir §3 pour la justification). Utilisé à l'identique par `models.remote.ts` (`query getModelDoc`, page publique) et par `admin-models.remote.ts` (prévisualisation dans `ModelDocEditor`).
 
 ### 8.11 better-auth — plugins admin/2FA
 `admin` (rôles `user`/`moderator`/`admin`), `twoFactor` (obligatoire pour `moderator` et `admin`) — ajoutés côté serveur et client, migration dédiée.
@@ -808,7 +889,7 @@ Inchangé dans le principe (query/command/form uniquement, pas de `load()` hors 
 
 ## 10. Tests
 
-- **Unitaires** : inchangé + rendu markdown (`render-model-doc.ts`, vérifier l'absence d'exécution de code embarqué), calcul du seuil de solde bas, contrainte "ajustement additif uniquement", et **`lib/pricing.ts`**. Ce dernier est le seul module dont une erreur se paie directement en argent : tester les **bornes exactes** (9 999 / 10 000 / 10 001, puis 100 000 / 100 001), une requête portant des `tool_usage` non nuls, la détection de divergence entre `total_tokens` annoncé et `input + output`, et le refus d'une grille dont une tranche dépasserait une borne fournisseur.
+- **Unitaires** : inchangé + rendu markdown (`render-model-doc.ts`, vérifier l'absence d'exécution de code embarqué), calcul du seuil de solde bas, contrainte d'ajustement (**montant signé, non nul**, libellé et raison obligatoires — un ajustement négatif est un cas de test, pas une anomalie), et **`lib/pricing.ts`**. Ce dernier est le seul module dont une erreur se paie directement en argent : tester les **bornes exactes** (9 999 / 10 000 / 10 001, puis 100 000 / 100 001), une requête portant des `tool_usage` non nuls, la détection de divergence entre `total_tokens` annoncé et `input + output`, et le refus d'une grille dont une tranche dépasserait une borne fournisseur.
 - **Composants** : + `NotificationBell`, `ModelDocEditor` (édition + preview), `CreditAdjustmentForm` (raison obligatoire).
 - **Intégration** : + notification Telegram et e-mail Resend mockés (`msw`), garde d'accès `moderator` (accès `support`/`models` en lecture, refus sur `users`/`payments`/`stats`/`settings`).
 - **E2E** :
@@ -831,7 +912,9 @@ Deux mécanismes distincts, parce que `$app/env/*` n'existe que dans un process 
 
 ### `apps/web` — déclarées dans `src/env.ts`
 
-Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app de démarrer. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
+Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app de démarrer.
+
+⚠️ **Ce tableau décrit l'état visé, pas l'état déclaré.** `src/env.ts` n'en déclare aujourd'hui que treize — celles dont la fonctionnalité existe. Les autres (`DODO_PAYMENTS_ENVIRONMENT`, `DODO_PAYMENTS_RETURN_URL`, `EVLOG_DRAIN_PATH`, `INNGEST_EVENT_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`) arriveront avec le service qui les consomme. `DB_MIGRATIONS_DIR` fait exception et n'y figurera jamais : elle est lue par `process.env` dans `packages/db`, hors du mécanisme `$app/env`. Quelqu'un qui provisionne aujourd'hui ne doit pas chercher à renseigner ce que l'app ne lit pas encore. Toutes sont **privées et dynamiques** sauf mention contraire — `public: true` n'est posé que sur ce qui doit atteindre le navigateur, et aucune n'a besoin d'être `static` (une valeur inlinée au build interdirait de réutiliser la même image d'un environnement à l'autre).
 
 | Variable | Portée | Note |
 |---|---|---|
@@ -844,12 +927,15 @@ Chacune porte un `schema` Zod ; une valeur manquante ou invalide empêche l'app 
 | `DODO_PAYMENTS_ENVIRONMENT` | privée | `test_mode` / `live_mode` |
 | `DODO_PAYMENTS_RETURN_URL` | privée | Retour après paiement |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET_NAME` | privées | URLs présignées des pièces jointes support |
-| `RESEND_API_KEY` | privée | Uniquement le reset de mot de passe staff côté web |
+| `RESEND_API_KEY` | privée | Uniquement le reset de mot de passe staff côté web. **Absente ⇒ driver local** : le message est écrit dans un fichier au lieu d'être envoyé (§6.1) |
+| `EMAIL_FROM` | privée | Expéditeur des e-mails. Sans elle, un reset part sans adresse d'envoi valide |
+| `LOCAL_MAIL_DIR` | privée | Où le driver local écrit les messages, `.mail/` par défaut. Un lien de réinitialisation qui défile dans un terminal est inutilisable ; le fichier est ce qui rend le parcours praticable et testable (§6.1) |
+| `LOCAL_STORAGE_DIR` | privée | Où le driver de stockage local range les pièces jointes, en l'absence de R2 |
 | `INNGEST_EVENT_KEY` | privée | Émission d'events (`inngest.send()`) |
-| `ADMIN_TOTP_ISSUER` | privée | Libellé affiché dans l'app d'authentification |
+| `ADMIN_TOTP_ISSUER` | privée | Libellé affiché dans l'app d'authentification. Défaut `teggrouter`. À distinguer par environnement : le staff enrôle la 2FA sur recette **et** sur production, et deux entrées portant le même libellé mènent à saisir le code du mauvais environnement sans pouvoir le savoir |
 | `EVLOG_DRAIN_PATH` | privée | Fichier local du drain evlog |
 | `DB_MIGRATIONS_DIR` | privée, **production uniquement** | Dossier où le déploiement a copié `packages/db/migrations`. Lue via `process.env` dans `packages/db`, hors du mécanisme `$app/env` — voir §12 |
-| `API_BASE_URL` | **publique** | `api.teggrouter.com`, affichée dans les docs d'intégration — remplace `PUBLIC_API_BASE_URL` |
+| `API_BASE_URL` | **publique** | L'URL de l'API, affichée dans les guides d'intégration, sur chaque fiche modèle et sur `/api-keys` — remplace `PUBLIC_API_BASE_URL`. **La seule variable publique du dépôt**, donc le seul usage de `$app/env/public` — lu par les guides d'intégration et leur index, la fiche modèle, le tableau de bord et `/api-keys`. Défaut `https://api.teggrouter.com/v1`. Le gabarit de fiche modèle de `admin-models.remote.ts` la **copie dans `model_docs.content_md`** : une fiche créée fige l'URL en base, et la corriger plus tard dans le code ne réparera pas les lignes déjà écrites |
 
 ### `apps/ingestion` — validées par Zod sur `Bun.env`
 
@@ -860,8 +946,9 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 | `DATABASE_URL` | Même base que le service web |
 | `ORIGIN` | Construction des liens dans les e-mails transactionnels |
 | `DODO_PAYMENTS_WEBHOOK_KEY` | Vérification de la signature du webhook |
-| `LITELLM_HEALTH_URL` | Ex. `https://internal-litellm/health` — cron de santé toutes les 5 min (§8.1ter) |
-| `LITELLM_ADMIN_BASE_URL` / `LITELLM_ADMIN_API_KEY` | Intégration LiteLLM côté usage (§8.4, `sync-usage-events`) — distinct de `LITELLM_HEALTH_URL`, qui ne sert que le health-check |
+| `PROVIDER_HEALTH_URL` | Contrôle global de disponibilité du fournisseur, renvoyant `{"ok": true}` (§8.1ter). 🔒 Sa **valeur** identifie le fournisseur et n'apparaît nulle part dans ce document |
+| `LITELLM_DATABASE_URL` | Base **propre à LiteLLM**, distincte de `DATABASE_URL` (§2). Lue par `reconcile-spend-logs` |
+| `LITELLM_ADMIN_BASE_URL` / `LITELLM_ADMIN_API_KEY` | Intégration LiteLLM côté usage (§8.4, `sync-usage-events`) — distinct de `PROVIDER_HEALTH_URL`, qui ne sert que le contrôle de disponibilité |
 | `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_LOGS_BUCKET_NAME` | Archivage des prompts/réponses (§8.7) — bucket dédié ou préfixe dans le même bucket |
 | `RESEND_API_KEY` | Confirmation d'achat, alerte de solde bas |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_STAFF_CHAT_ID` | Notification du staff sur nouveau ticket/message |
@@ -892,7 +979,7 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 >
 > ⚠️ **`node build` ne lit pas `.env`** — c'est Vite qui le faisait en développement. Toutes les variables du §11 doivent être fournies par l'unité systemd ou le conteneur. Une absence n'est pas silencieuse (les schémas Zod du §11 arrêtent le démarrage), mais elle arrête le service, pas une requête.
 
-- **Configuration LiteLLM** : exposer les trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclarer chaque modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), charger les deux hooks Python (`async_pre_call_hook` de solde, callback de succès vers l'ingestion), et activer `general_settings.background_health_checks: true` avec `health_check_interval: 300` pour que `/health` serve un résultat en cache au lieu de facturer un appel réel par modèle et par sonde (§8.1ter).
+- **Configuration LiteLLM** : image officielle **à version épinglée exactement**, surmontée d'un `Dockerfile` de trois lignes ajoutant un driver Postgres. Exposer les trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclarer chaque modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), monter les deux hooks Python depuis `litellm-proxy/`. **Provisionner une base Postgres dédiée** à LiteLLM, distincte de celle que gouverne drizzle-kit (§2). `/health` n'est pas utilisé et ne doit pas l'être (§8.1ter) ; seuls `/health/readiness` et `/health/liveliness`, gratuits, servent à surveiller le proxy.
 - **Infrastructure** : VPS auto-géré (pas de plateforme managée). Recommandation : orchestrer les services (SvelteKit, service d'ingestion, Postgres, LiteLLM) via `docker-compose`, avec un reverse proxy gérant le TLS automatique (Caddy est un bon choix pour sa simplicité de configuration) devant `api.teggrouter.com` et le domaine principal.
 - Une seule instance SvelteKit — les migrations tournent dans le hook `init` de `hooks.server.ts` (une fois au démarrage, pas par requête), via **`runMigrations()` exporté par `@teggrouter/db`**. La fonction vit dans le paquet et non dans l'app : `packages/db` garde son propre `node_modules`, donc un `migrate()` importé depuis `apps/web` est une *autre classe* et TypeScript le refuse à juste titre.
 - **Image Docker** : les fichiers de migration sont lus sur disque au runtime et ne sont pas embarqués par `vite build`. L'image doit copier `packages/db/migrations` en plus de la sortie de build.
@@ -913,12 +1000,12 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 | **J2 — Pages publiques & légal** | Accueil, pricing, politique de remboursement, CGU/CGV, confidentialité, fair use, FAQ, index des docs d'intégration | Le site public est consultable, le cadre légal et l'engagement "pas d'entraînement sur vos données" sont visibles |
 | **J3 — Catalogue de modèles & clés API** | `models.remote.ts`, `api-keys.remote.ts`, LiteLLM admin, catalogue public avec fiches rendues en markdown (mdsvex) et gabarit de rédaction | Un utilisateur peut créer/révoquer une clé ; un visiteur peut parcourir le catalogue avec de vraies fiches modèle |
 | **J4 — Crédits (sans paiement réel)** | `user_billing`, `credit_adjustments`, `credits.remote.ts` | UI de crédits fonctionnelle sans dépendre du paiement |
-| **J5 — Paiement réel** | `checkout.remote.ts` + `@dodopayments/sveltekit`, webhook + créditation côté ingestion | Achat réel (test_mode) de bout en bout. **Plus rien ne bloque la facturation à l'usage** : elle ne dépend plus d'un champ fournisseur mais d'une grille locale (§8.1bis), donc elle est livrable dès J6 |
-| **J6 — Usage, Uptime & Performance** | Ingestion LiteLLM, health-check via `GET /health` (sans coût), `usage.remote.ts` | Usage réel visible, uptime/performance fiables et sans impact sur les coûts |
-| **J7 — Support utilisateur** | `support.remote.ts`, `uploads.remote.ts` côté `(app)` | L'utilisateur peut ouvrir un ticket et échanger, y compris pièces jointes |
+| **J5 — Paiement réel & socle de facturation** | `checkout.remote.ts` + `@dodopayments/sveltekit`, webhook + créditation côté ingestion, `billing_pricing` + `lib/pricing.ts` (Étape 5bis) et reprise du texte public (Étape 5ter) | Achat réel (test_mode) de bout en bout. **Plus rien ne bloque la facturation à l'usage** : elle ne dépend plus d'un champ fournisseur mais d'une grille locale (§8.1bis), donc elle est livrable dès J6 |
+| **J6 — Usage, Uptime & Performance** | Ingestion LiteLLM, uptime dérivé de `usage_events` et contrôle global de disponibilité (§8.1ter), `usage.remote.ts` | Usage réel visible, uptime reflétant ce que les utilisateurs ont vécu, et aucune requête d'inférence dépensée à le mesurer |
+| **J7 — Support utilisateur** | `support.remote.ts`, `attachments.remote.ts` côté `(app)` | L'utilisateur peut ouvrir un ticket et échanger, y compris pièces jointes |
 | **J8 — Docs d'intégration par outil** | Priorité **Codex, Cursor, Zed**, puis les autres outils | Guides complets pour les trois outils prioritaires |
 | **J9 — Admin & modération** | Auth staff (TOTP obligatoire admin + moderator), `(admin)/admin/support` (réponse aux tickets, escalade modérateur→admin plutôt que ban direct), gestion users/paiements/stats/modèles (admin), ajustement de crédit additif avec raison, annonces diffusées, export RGPD à la demande, notifications in-app (ajustements, recharges, annonces) | Le staff répond au support, un admin gère la plateforme, un modérateur a un accès strictement scopé et escalade au lieu de bannir |
-| **J10 — Observabilité, notifications & conformité** | evlog (drain fichier local, 5 min pour le health-check), notification Telegram (canal unique) sur nouveau ticket, e-mails Resend (confirmation d'achat, solde bas à 90%, opt-in marketing), archivage R2 des prompts/réponses (rétention 90 jours), suppression de compte en libre-service | Le staff est notifié en temps réel, les utilisateurs reçoivent les e-mails attendus avec consentement marketing respecté, les logs de prompts sont archivés et purgés à 90 jours |
+| **J10 — Observabilité, notifications & conformité** | evlog (drain fichier local), notification Telegram (canal unique) sur nouveau ticket, e-mails Resend (confirmation d'achat, solde bas à 90%, opt-in marketing), archivage R2 des prompts/réponses (rétention 90 jours), suppression de compte en libre-service | Le staff est notifié en temps réel, les utilisateurs reçoivent les e-mails attendus avec consentement marketing respecté, les logs de prompts sont archivés et purgés à 90 jours |
 | **J11 — Durcissement** | E2E complets, monitoring/alerting, script `create-admin` documenté, revue de sécurité | Plateforme prête pour un vrai trafic payant |
 
 ---
@@ -978,19 +1065,55 @@ Inchangé.
 > dupliquer en assumant. **Ne pas dupliquer en silence** — deux grilles qui divergent produisent
 > une facturation que l'écran admin déclare juste.
 
+## Étape 5ter — Reprise du texte public
+
+La grille de tranches rend faux du texte déjà écrit et déjà en ligne. Inventaire fichier par
+fichier, parce que le coût d'un oubli n'est pas un bug mais une page publique qui contredit la
+facturation — et, pour `/terms`, un engagement contractuel qui contredit le débit.
+
+1. **La phrase « on facture ce que le fournisseur rapporte, nous ne calculons rien », en cinq
+   exemplaires** : `(marketing)/pricing/+page.svelte`, `(marketing)/faq/+page.svelte`,
+   `components/models/ModelPricingTab.svelte`, `(marketing)/terms/+page.svelte` et
+   `(app)/usage/+page.svelte`. Les quatre premières la présentent comme un avantage, donc il ne
+   suffit pas de la retirer : il faut lui substituer l'argument qui la remplace (§1 — la tranche
+   ne punit pas le gros contexte).
+2. **Le tarif au token explicite** : le tableau « cost per million tokens », colonnes
+   Input/Output, dans `(marketing)/pricing/+page.svelte`. Les huit `pricing_note` du seed disent
+   la même chose ; le seed utilise `.onConflictDoNothing()`, donc **relancer le seed ne les
+   corrigera pas** sur une base déjà remplie — il faut un `UPDATE` explicite.
+3. **L'ancienne règle inscrite dans l'UI** : `components/usage/UsageSummary.svelte` (« arrived
+   without a cost from the provider and were not charged ») et la convention du tiret cadratin de
+   `UsageTable.svelte`. L'absence de coût fournisseur n'est plus un motif de non-débit ; le tiret
+   ne signale plus qu'une requête échouée ou une tranche non résolue (§8.1bis).
+4. **Les valeurs de forfait** : `lib/config/packs.ts` porte 6 500 / 18 000 / 33 000 et passe à
+   8 000 / 20 000 / 34 000. Aucun achat réel n'existe encore, donc
+   `credit_purchases.credits_granted` n'a aucun historique à réconcilier — **c'est le seul moment
+   où ce changement est gratuit**. Le commentaire du fichier interdit par ailleurs de publier un
+   taux par dollar alors que deux pages en affichent un : avec 320 / 333 / 340 la progression est
+   croissante (§1), donc c'est l'interdiction qu'il faut retirer, pas l'affichage.
+5. **Les deux clauses contractuelles de `/terms`** (§7.1), rédigées au mot près : débit sur la
+   grille teggrouter, et absence de grand-père sur un reprix.
+6. **`(marketing)/home.e2e.ts`** vérifie des chaînes exactes de l'accueil et casse avec la
+   réécriture : le test se met à jour dans la même passe, jamais après.
+
+À faire dans la même passe, hors texte : **`getModel(slug)` dans `models.remote.ts` fait un
+`db.select()` sans projection** et expédie `litellm_model_name`, `is_active`, `reference_docs` et
+les horodatages à un visiteur anonyme. `listModels()` projette correctement — c'est le modèle à
+suivre.
+
 ## Étape 6 — Service d'ingestion (ElysiaJS + Bun), socle
 1. Init Elysia + Bun, `evlog/elysia`.
 2. `serve()` Inngest : `sync-usage-events`, `send-purchase-confirmation`.
 3. Webhook DodoPayments, traitement `onPaymentSucceeded`/`onPaymentFailed`.
 4. **Calcul de la tranche et débit** (§8.1bis) : assiette `input + output + Σ tool_usage`, lue depuis le payload brut et non depuis l'objet normalisé par LiteLLM ; débit sur `status: "completed"` seulement ; `pricing_id` renseigné ; alerte si le `total_tokens` du fournisseur diverge de `input + output`.
-5. Cron `health-check-models` **toutes les 5 minutes** via `GET /health` LiteLLM (pas de coût réel) → `model_health_checks`.
+5. Cron `check-provider-health` → `provider_health_checks`, et `reconcile-spend-logs` contre la base LiteLLM (§8.1ter, §8.4). **Aucune sonde par modèle** : l'uptime se dérive de `usage_events`.
 
 ## Étape 7 — Usage, Uptime & Performance
 Inchangé — écriture `usage_events` enrichie (latence/statut), branchement des onglets Uptime/Performance.
 
 ## Étape 8 — Support (utilisateur + staff) & docs d'intégration par outil
-1. `uploads.remote.ts`, `support.remote.ts` côté `(app)`.
-2. `admin.remote.ts` : `listSupportTickets`, `getSupportTicket`, `replyToTicket`.
+1. `attachments.remote.ts`, `support.remote.ts` côté `(app)`.
+2. `admin-support.remote.ts` : `listSupportTickets`, `getSupportTicket`, `replyToTicket`, escalade.
 3. Pages `(admin)/admin/support` et `[ticketId]` (accès admin + moderator), composant `AdminTicketThread` partagé avec `support/TicketThread`.
 4. Fonction Inngest `notify-support-telegram` sur `support_ticket.created`/`support_message.created`.
 5. Contenu complet de `lib/config/integrations.ts` en priorisant **Codex, Cursor, Zed**, puis les autres outils.
@@ -998,11 +1121,12 @@ Inchangé — écriture `usage_events` enrichie (latence/statut), branchement de
 
 ## Étape 9 — Admin & modération
 1. Rôles `moderator`/`admin` finalisés avec sous-gardes par section ; action « Signaler à un admin » côté modérateur (pas de `banUser` disponible pour ce rôle).
-2. `admin.remote.ts` complet : `listUsers`, `getUserDetail`, `listPayments`, `getStats`, `banUser`/`unbanUser`, `addCreditAdjustment` (montant positif uniquement, `reason` et `adjustment_label` obligatoires), `toggleModel`, `updateModelDoc`, `setPassword`, `exportUserData`, `sendAnnouncement`.
+2. Les modules `admin-*.remote.ts` (§4, éclatés par domaine) : `listUsers`, `getUserDetail`, `listPayments`, `getStats`, `banUser`/`unbanUser`, `addCreditAdjustment` (**montant signé**, `reason` et `label` obligatoires), `toggleModel`, `updateModelDoc`, `setPassword`, `exportUserData`, `sendAnnouncement`.
+
 3. `notifications.remote.ts` (`listNotifications`, `markAsRead`) — déclenché par `addCreditAdjustment`, la confirmation de recharge (§8.6), et `sendAnnouncement`.
 4. Pages `(admin)/admin/users`, `[userId]` (avec `CreditAdjustmentForm` et `ExportUserDataButton`), `payments`, `stats`, `models` (+ `[slug]/edit`), `announcements`, `settings/security`.
 5. `NotificationBell` dans le layout `(app)`.
-6. `account.remote.ts` (`getAccountSettings`, `updateMarketingOptIn`, `deleteAccount`) et page `(app)/settings` : opt-in marketing, suppression de compte (révocation clés LiteLLM, crédits forfaités).
+6. `settings.remote.ts` (`getAccountSettings`, `updateMarketingOptIn`, `deleteAccount`, changement de mot de passe) et page `(app)/settings` : opt-in marketing, suppression de compte (révocation clés LiteLLM, crédits forfaités).
 
 ## Étape 10 — Observabilité, notifications & conformité
 1. Configuration d'`evlog/fs` (drain fichier local, décision actée) sur les deux services.
@@ -1011,5 +1135,5 @@ Inchangé — écriture `usage_events` enrichie (latence/statut), branchement de
 
 ## Étape 11 — Durcissement
 1. Suite E2E complète (parcours anonyme, utilisateur, modérateur, admin).
-2. Monitoring/alerting : webhooks en échec, désynchronisation Inngest, erreurs LiteLLM, échecs de health-check, échecs d'envoi Telegram/Resend, tentatives de connexion staff échouées.
+2. Monitoring/alerting : webhooks en échec, désynchronisation Inngest, erreurs LiteLLM, fournisseur injoignable (§8.1ter), échecs d'envoi Telegram/Resend, tentatives de connexion staff échouées.
 3. Bascule `test_mode` → `live_mode` DodoPayments, revue de sécurité complète, vérification finale de la politique de rétention des logs de prompts.
