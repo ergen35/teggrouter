@@ -79,5 +79,15 @@ export const variables = defineEnvVars({
 			'The inference endpoint users point their editor at. Public: it is printed in the integration guides, on the model pages and on /api-keys. Defaulted so an existing environment keeps working without it.',
 		public: true,
 		schema: z.string().url().default('https://api.teggrouter.com/v1')
+	},
+	INNGEST_DEV: {
+		description:
+			'Set to "1" to send events to a local `inngest dev` server, which accepts them unsigned. Unset in production, where INNGEST_EVENT_KEY is read instead. Read as a literal string, not coerced — see the same variable in apps/ingestion/src/env.ts.',
+		schema: z.string().min(1).optional()
+	},
+	INNGEST_EVENT_KEY: {
+		description:
+			'Inngest Cloud event key, used to send events (this app never runs a function, so it has no need of a signing key). Optional: without it and without INNGEST_DEV, `emit()` logs and drops every event rather than throwing — a ticket must not fail to open because the bus is down.',
+		schema: z.string().min(1).optional()
 	}
 });

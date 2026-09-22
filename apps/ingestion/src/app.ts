@@ -3,6 +3,7 @@ import type { Database } from './db';
 import type { Drivers } from './drivers';
 import type { Env } from './env';
 import { createAlertOnFunctionFailure } from './inngest/functions/alert-on-function-failure';
+import { createNotifySupportTelegram } from './inngest/functions/notify-support-telegram';
 import { createInngestClient } from './inngest/client';
 import type { LiteLlmDb } from './litellm-db';
 import { healthRoutes } from './routes/health';
@@ -25,7 +26,10 @@ export type AppDeps = {
  */
 export function createApp(deps: AppDeps) {
 	const inngest = createInngestClient(deps.env);
-	const functions = [createAlertOnFunctionFailure(inngest, deps.drivers)];
+	const functions = [
+		createAlertOnFunctionFailure(inngest, deps.drivers),
+		createNotifySupportTelegram(inngest, deps.drivers)
+	];
 
 	return new Elysia().use(healthRoutes(deps.db)).use(inngestRoutes(inngest, functions));
 }
