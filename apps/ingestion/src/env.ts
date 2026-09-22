@@ -78,8 +78,8 @@ const schema = z
 
 		/**
 		 * The Standard Webhooks signing secret (`whsec_…`), not an API key — verifying a
-		 * signature needs no credential beyond it. Presence only for now, for the boot
-		 * summary; `dodo-webhook.ts` and the rest of the payment route arrive in Étape 3.5.
+		 * signature needs no credential beyond it (§3.5). Without it, `dodo-webhook.ts`
+		 * returns 503 rather than constructing a `Webhook` from nothing.
 		 */
 		DODO_PAYMENTS_WEBHOOK_KEY: z.string().min(1).optional()
 	})

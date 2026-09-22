@@ -30,6 +30,26 @@ export const variables = defineEnvVars({
 			'DodoPayments secret key. Optional: without it the app uses a local payment driver that credits the account without taking money, so the buy flow can be exercised before a processor exists.',
 		schema: z.string().min(1).optional()
 	},
+	DODO_PAYMENTS_ENVIRONMENT: {
+		description:
+			'`test_mode` or `live_mode`, passed straight to the DodoPayments SDK. Defaults to `test_mode` — the safer failure is a checkout that quietly stays in sandbox, not one that takes a real card by accident.',
+		schema: z.enum(['test_mode', 'live_mode']).default('test_mode')
+	},
+	DODO_PRODUCT_ID_STARTER: {
+		description:
+			'DodoPayments product id for the "starter" pack ($25 / 8,000 credits), provisioned by hand in their dashboard (§8.7). Required only once DODO_PAYMENTS_API_KEY is set.',
+		schema: z.string().min(1).optional()
+	},
+	DODO_PRODUCT_ID_STANDARD: {
+		description:
+			'DodoPayments product id for the "standard" pack ($60 / 20,000 credits). See DODO_PRODUCT_ID_STARTER.',
+		schema: z.string().min(1).optional()
+	},
+	DODO_PRODUCT_ID_SCALE: {
+		description:
+			'DodoPayments product id for the "scale" pack ($100 / 34,000 credits). See DODO_PRODUCT_ID_STARTER.',
+		schema: z.string().min(1).optional()
+	},
 	GOOGLE_CLIENT_SECRET: {
 		description: 'Google OAuth client secret. See GOOGLE_CLIENT_ID.',
 		schema: z.string().min(1).optional()

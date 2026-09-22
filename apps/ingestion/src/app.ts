@@ -5,11 +5,14 @@ import type { Env } from './env';
 import { createAlertOnFunctionFailure } from './inngest/functions/alert-on-function-failure';
 import { createCheckLowBalanceAndNotify } from './inngest/functions/check-low-balance-and-notify';
 import { createNotifySupportTelegram } from './inngest/functions/notify-support-telegram';
+import { createProcessPayment } from './inngest/functions/process-payment';
+import { createRecordFailedPayment } from './inngest/functions/record-failed-payment';
 import { createSyncUsageEvents } from './inngest/functions/sync-usage-events';
 import { createInngestClient } from './inngest/client';
 import type { LiteLlmDb } from './litellm-db';
 import { healthRoutes } from './routes/health';
 import { inngestRoutes } from './routes/inngest';
+import { dodoWebhookRoutes } from './routes/dodo-webhook';
 import { litellmAlertsRoutes } from './routes/litellm-alerts';
 import { litellmUsageRoutes } from './routes/litellm-usage';
 
@@ -34,14 +37,17 @@ export function createApp(deps: AppDeps) {
 		createAlertOnFunctionFailure(inngest, deps.drivers),
 		createNotifySupportTelegram(inngest, deps.drivers),
 		createSyncUsageEvents(inngest, deps.db, deps.drivers),
-		createCheckLowBalanceAndNotify(inngest, deps.db, deps.env, deps.drivers)
+		createCheckLowBalanceAndNotify(inngest, deps.db, deps.env, deps.drivers),
+		createProcessPayment(inngest, deps.db, deps.drivers),
+		createRecordFailedPayment(inngest, deps.db)
 	];
 
 	return new Elysia()
 		.use(healthRoutes(deps.db))
 		.use(inngestRoutes(inngest, functions))
 		.use(litellmUsageRoutes(deps.env, inngest))
-		.use(litellmAlertsRoutes(deps.env, deps.drivers));
+		.use(litellmAlertsRoutes(deps.env, deps.drivers))
+		.use(dodoWebhookRoutes(deps.env, inngest, deps.drivers));
 }
 
 export type App = ReturnType<typeof createApp>;

@@ -8,7 +8,8 @@
 		"dev": "bun run --watch src/index.ts",
 		"start": "bun run src/index.ts",
 		"check": "tsc --noEmit",
-		"test": "bun test"
+		"test": "bun test",
+		"simulate:payment": "bun run scripts/simulate-payment.ts"
 	},
 	"dependencies": {
 		"@teggrouter/db": "file:../../packages/db",

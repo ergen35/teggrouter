@@ -5,8 +5,9 @@ import type { Env } from './env';
 export type Drivers = {
 	email: EmailDriver;
 	telegram: TelegramDriver;
-	/** No driver object yet (Étape 3.5 builds the webhook route) — just whether the signing
-	 * secret is configured, which is all the boot summary and readiness need to know. */
+	/** No driver object — `dodo-webhook.ts` builds its own `Webhook` from the raw secret,
+	 * since verifying a signature is the entire integration on this side. This is just
+	 * whether that secret is configured, which is all the boot summary needs to know. */
 	dodoConfigured: boolean;
 };
 
