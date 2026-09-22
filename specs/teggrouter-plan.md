@@ -48,9 +48,9 @@ teggrouter est composé de **trois services indépendants** hébergés sur un **
 
 1. **LiteLLM Proxy** — expose l'API compatible OpenAI (`api.teggrouter.com`). Gère les clés virtuelles par utilisateur, le routing vers le fournisseur IA, les hooks de contrôle, et un endpoint `/health` utilisé pour le monitoring de disponibilité (voir §8.1ter).
 2. **Plateforme web (SvelteKit)** — pages publiques (accueil, pricing, politique de remboursement, CGU/CGV, confidentialité, fair use, FAQ, catalogue de modèles, docs d'intégration), inscription/connexion, achat de crédits, solde, historique, clés API, support (déclenchement uniquement — la réponse se fait côté admin), notifications, et interface admin/modération. **Ne reçoit et ne traite aucun webhook externe, n'héberge aucune Inngest function.**
-3. **Service d'ingestion (ElysiaJS + Bun)** — seul point d'entrée pour tout ce qui est asynchrone/externe : Inngest functions, webhook DodoPayments, suivi d'usage LiteLLM, health-checks, **notifications Telegram**, **envoi d'e-mails transactionnels via Resend**, **archivage des prompts/réponses en R2**. Seul service à écrire dans les tables d'usage et de facturation.
+3. **Service d'ingestion (ElysiaJS + Bun)** — seul point d'entrée pour tout ce qui est asynchrone/externe : Inngest functions, webhook DodoPayments, suivi d'usage LiteLLM, health-checks, **notifications Telegram**, **envoi d'e-mails transactionnels via Resend**. Seul service à écrire dans les tables d'usage et de facturation. **Ne conserve aucun contenu de prompt ni de réponse** — le callback LiteLLM ne lui envoie que des compteurs (§8.1bis), jamais le texte.
 
-**Organisation du monorepo** — pas de workspace manager (ni workspaces npm/pnpm/bun, ni turborepo) : trois packages indépendants, chacun avec son `package.json`, son `bun install` et son `bun.lock`.
+**Organisation du monorepo** — pas de workspace manager (ni workspaces npm/pnpm/bun, ni turborepo) : quatre packages indépendants, chacun avec son `package.json`, son `bun install` et son `bun.lock`.
 
 ```
 teggrouter/
@@ -59,14 +59,26 @@ teggrouter/
 │   └── ingestion/    # ElysiaJS + Bun
 ├── litellm-proxy/    # Dockerfile, config.yaml, hooks Python — artefact de déploiement
 └── packages/
-    └── db/           # @teggrouter/db — schéma Drizzle, createDb(), migrations
+    ├── db/           # @teggrouter/db — schéma Drizzle, createDb(), migrations
+    └── shared/       # @teggrouter/shared — pricing, constantes, events Inngest, forfaits,
+                       #   drivers e-mail/Telegram (§8.1bis, §8.4)
 ```
 
-`litellm-proxy/` n'est **pas** un quatrième paquet : ni `package.json`, ni `bun install`, ni
+`litellm-proxy/` n'est **pas** un cinquième paquet : ni `package.json`, ni `bun install`, ni
 dépendance déclarée. C'est ce qu'on monte dans le conteneur LiteLLM — le seul code non-TypeScript
 de la plateforme, et il tient en un fichier de hooks.
 
-Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"`. Le package est en **TypeScript brut, sans étape de build** : Vite le transpile côté web (via `ssr.noExternal`, qui le fait inliner dans le bundle serveur au lieu de l'externaliser), Bun l'exécute directement côté ingestion. Trois contraintes du lien `file:` de Bun, détaillées dans `packages/db/README.md` :
+Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"` et
+`"@teggrouter/shared": "file:../../packages/shared"`. Les deux packages sont en **TypeScript
+brut, sans étape de build** : Vite les transpile côté web (via `ssr.noExternal`, qui les fait
+inliner dans le bundle serveur au lieu de les externaliser), Bun les exécute directement côté
+ingestion. `@teggrouter/db`, lui, ne déclare **pas** de dépendance `file:` vers
+`@teggrouter/shared` — un lien imbriqué à trois niveaux casse `bun install` (mesuré, détaillé
+dans `packages/db/README.md`) — et importe ses exports par un chemin relatif à la place.
+`packages/shared` a sa propre racine sûre pour le navigateur (`.`) et des sous-chemins
+serveur (`./email`, `./telegram`) qui importent `node:fs`.
+
+Trois contraintes du lien `file:` de Bun, détaillées dans `packages/db/README.md` :
 
 - `packages/db` doit avoir **son propre `node_modules`** — c'est là que se résolvent ses imports de `drizzle-orm`/`postgres`, pas dans ceux du consommateur. On installe donc dans `packages/db` **en premier**.
 - Ajouter un **fichier** dans `packages/db/src/` impose un `bun install` dans chaque consommateur.
@@ -99,7 +111,6 @@ Les deux services déclarent `"@teggrouter/db": "file:../../packages/db"`. Le pa
                     │  - check dispo fournisseur (gratuit)            │
                     │  - notifie le staff via Telegram                │
                     │  - envoie les e-mails transactionnels (Resend)  │
-                    │  - archive prompts/réponses en R2               │
                     │  - seul service à écrire usage_events /         │
                     │    credit_purchases / provider_health_checks    │
                     └────────────────────────────────────────────────┘
@@ -187,10 +198,10 @@ LiteLLM Proxy (Docker) — **image officielle à version épinglée exactement**
 
 L'épinglage n'est pas de la prudence de principe. Les internes de LiteLLM sont porteurs et mesurés (§8.1bis) — il recalcule `total_tokens`, et ses deux chemins d'agrégation d'usage ne se comportent pas pareil. Une montée de version peut changer ça en silence, sur les chiffres qui décident de la facturation.
 
-### Stockage objet (support + archivage des logs de prompts)
+### Stockage objet (pièces jointes support)
 | Package | Rôle |
 |---|---|
-| `@aws-sdk/client-s3` (compatible Cloudflare R2) | URLs présignées pour upload support (côté SvelteKit) **et** écriture des logs bruts de prompts/réponses par requête (côté service d'ingestion, voir §8.7) |
+| `@aws-sdk/client-s3` (compatible Cloudflare R2) | URLs présignées pour l'upload des pièces jointes de ticket (côté SvelteKit). **Seul usage de R2** — aucun contenu de prompt ni de réponse n'est jamais archivé (§8.7 abandonné, voir plus bas) |
 
 ### Observabilité applicative
 | Package | Rôle | Où |
@@ -199,7 +210,7 @@ L'épinglage n'est pas de la prudence de principe. Les internes de LiteLLM sont 
 | `evlog` + `evlog/elysia` | Même principe | Service d'ingestion |
 | `evlog/fs` — **décision actée** : drain fichier local (le plus simple sur le VPS auto-géré, pas de dépendance externe supplémentaire) | Destination des logs | Les deux services |
 
-Voir §8.8 pour le détail. **evlog sert aux logs applicatifs/opérationnels (requêtes, erreurs, latences) — pas à l'archivage des prompts/réponses**, qui suit un chemin séparé (§8.7) pour des raisons de volume et de confidentialité.
+Voir §8.8 pour le détail. **evlog sert aux logs applicatifs/opérationnels** (requêtes, erreurs, latences) — jamais au contenu d'un prompt ou d'une réponse, qui n'est écrit nulle part sur la plateforme.
 
 ### UI / Design system
 Pas de Tailwind ni de librairie de composants, HTML/CSS moderne, `lucide-svelte`, composants `ui/` façon shadcn, `Tabs` custom.
@@ -419,8 +430,7 @@ apps/ingestion/
 │   ├── env.ts                          # validation Zod de Bun.env (pas de $app/env hors Vite, §3)
 │   ├── inngest/                        # functions : sync-usage-events, send-purchase-confirmation,
 │   │                                   #   check-low-balance-and-notify, notify-support-telegram,
-│   │                                   #   check-provider-health (cron), reconcile-spend-logs,
-│   │                                   #   archive-prompt-log
+│   │                                   #   check-provider-health (cron), reconcile-spend-logs
 │   └── db.ts                           # createDb(Bun.env.DATABASE_URL)
 └── package.json
 ```
@@ -438,14 +448,14 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 - **litellm_keys** — `id`, `user_id` (cascade), `litellm_key_id` (**unique**, sert à révoquer via l'API admin), `name`, `key_prefix`, `last_used_at`, `revoked_at`, `created_at`. La clé en clair n'est **jamais** stockée : LiteLLM ne la renvoie qu'une fois
 - **credit_purchases** — `id`, `user_id` (nullable, `set null`), `dodo_payment_id` (**unique** — les webhooks sont livrés *at-least-once*, sans cette contrainte un rejeu crédite deux fois), `amount_cents`, `credits_granted` (> 0), `status` (`pending`/`succeeded`/`failed`), `created_at`, `completed_at`
 - **credit_adjustments** — `id`, `user_id` (nullable, `set null`), `amount` (signé, ≠ 0), `label` (`gift`/`bonus`/`reconciliation`/`correction`), `reason` (obligatoire), `created_by`, `created_at`
-- **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`error`/`timeout`), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois), `pricing_id` (nullable, `set null` → `billing_pricing`), `created_at`. Le `request_id` sert aussi de clé vers le log brut du prompt/réponse en R2 (§8.7), pas de contenu de prompt en Postgres. `pricing_id` enregistre **quelle version de grille a produit `cost_credits`** : sans lui, un débit cesse d'être explicable au premier reprix — la ligne dit 16 crédits, la grille en vigueur en dit 18, et rien ne rappelle que les deux étaient justes au moment où elles ont été écrites
-- **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms`. **C'est la table telle qu'elle existe aujourd'hui** : cinq fichiers la lisent ou l'écrivent (`models.remote.ts`, `admin-models.remote.ts`, le schéma, les deux scripts de seed). Elle devient **`provider_health_checks`** à l'Étape 6 — `id`, `checked_at`, `is_available`, `latency_ms`, **sans `model_slug`** — parce que le §8.1ter supprime les sondes par modèle, qui coûtaient une requête d'inférence facturée à chaque passage, et les remplace par un contrôle global du fournisseur plus un uptime dérivé de `usage_events`.
-
-  > ⚠️ **Tant que l'Étape 6 n'a pas tourné, c'est `model_health_checks` qui existe en base.** Une spec décrit ce qui n'existe pas encore — c'est la moitié de son travail — mais jamais au prix de cesser de décrire ce qui existe : les deux noms restent listés ici jusqu'à ce que la migration de renommage soit appliquée.
-- **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent), `display_name`, `provider`, `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `is_available`, `sort_order`, `released_at`, `created_at`, `updated_at`
+- **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens` (l'assiette facturable — entrée + sortie + outils, pas le total annoncé par le fournisseur, §8.1bis), `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`incomplete`/`error`/`timeout` — `incomplete` facturé comme un succès, §8.1bis), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois ; c'est aussi la seule clé d'idempotence, plus de pointeur vers un log de prompt puisque rien n'en est archivé, §8.7), `pricing_id` (nullable, `set null` → `billing_pricing`), `created_at`. `pricing_id` enregistre **quelle version de grille a produit `cost_credits`** : sans lui, un débit cesse d'être explicable au premier reprix — la ligne dit 16 crédits, la grille en vigueur en dit 18, et rien ne rappelle que les deux étaient justes au moment où elles ont été écrites
+- **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms`. **Les deux tables coexistent depuis l'Étape 5bis** : cinq fichiers lisent ou écrivent encore `model_health_checks` (`models.remote.ts`, `admin-models.remote.ts`, le schéma, les deux scripts de seed), et sa suppression attend l'Étape 6/7, qui bascule ces cinq fichiers sur l'uptime dérivé de `usage_events` avant de faire tomber la table — un `DROP` pur, sans invite de renommage.
+- **provider_health_checks** — `id` (`bigserial`), `checked_at`, `is_available` (bool), `latency_ms`, **sans `model_slug`** — parce que le §8.1ter supprime les sondes par modèle, qui coûtaient une requête d'inférence facturée à chaque passage, et les remplace par un contrôle global du fournisseur (`GET PROVIDER_HEALTH_URL`, gratuit) plus un uptime dérivé de `usage_events`. Existe déjà en base ; alimentée à partir de l'Étape 6, quand le cron `check-provider-health` du service d'ingestion tourne.
+- **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent — égale `slug` partout dans le seed, §8.1), `display_name`, `provider`, `family` (`text`, CHECK sur les cinq familles), `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `is_available`, `api_surfaces` (JSONB, tableau parmi `chat_completions`/`responses`/`messages`, défaut les trois), `sort_order`, `released_at`, `created_at`, `updated_at`
 
   **`is_active` et `is_available` sont deux choses différentes et doivent le rester.** `is_active` dit *publié au catalogue* — une décision commerciale. `is_available` dit *opérationnel en ce moment* — un constat technique, posé à la main depuis le back-office (§7.3). Les confondre ferait disparaître du catalogue un modèle temporairement en panne, et celui qui l'appelait depuis son éditeur n'aurait aucune explication ; séparés, il reste visible et marqué indisponible
-  > ⚠️ **`models` ne porte aujourd'hui ni famille ni surface API.** Les cinq familles (claude, gpt, qwen, deepseek, glm) ne sont exprimables que par le texte libre `provider` ou par convention de nommage, et rien ne dit quelles surfaces un modèle accepte. À trancher avant de brancher les trois surfaces du §8.1 : soit deux colonnes explicites, soit l'acceptation que `ModelIntegrationTab` continue d'annoncer une seule URL de base pour tout le catalogue. Le seed contient par ailleurs gemini et llama, qui ne sont pas au catalogue voulu, et pas de glm.
+
+  **`family` et `api_surfaces` existent depuis l'Étape 5bis**, résolvant l'incertitude qui figurait ici : les cinq familles (claude, gpt, qwen, deepseek, glm) sont désormais une colonne, pas une convention de nommage sur `provider` ; et `api_surfaces` dit quelles des trois surfaces du §8.1 un modèle sert, avec les trois par défaut puisque LiteLLM traduit entre elles. Ni l'une ni l'autre colonne n'est un enum Postgres : `text`/`jsonb` + `CHECK` dérivés des constantes `MODEL_FAMILIES`/`API_SURFACES` de `@teggrouter/shared`, pour que la seule source de vérité soit le tuple TypeScript. Le seed ne contient plus que les cinq familles voulues — gemini et llama en sont sortis, glm y est entré.
 
 - **model_docs** — `model_slug` (FK), `content_md` (texte markdown, rendu via §8.10), `updated_at`, `updated_by`
 - **support_tickets** — `id`, `user_id` (cascade), `subject`, `status` (`open`/`pending`/`closed`), `assigned_to` (nullable, `set null` — assigné au premier membre du staff qui répond via `replyToTicket`, réassignable par un admin), `escalated_at` (nullable — l'action « Signaler à un admin » du modérateur, §6.2), `created_at`, `updated_at`
@@ -801,7 +811,7 @@ Inchangé.
 Émis depuis SvelteKit : `credit_purchase.initiated`, `support_ticket.created`, `support_message.created` (côté utilisateur). Consommés côté service d'ingestion par des functions dédiées : synchronisation d'usage, confirmation d'achat, notification Telegram, alerte de solde bas.
 
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
-- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `archive-prompt-log`.
+- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron).
 - **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale.
 - Webhook DodoPayments, intégration LiteLLM (usage), contrôle de disponibilité du fournisseur (§8.1ter — **pas** le `/health` de LiteLLM, qui coûte une requête d'inférence par modèle).
 - Seul service à écrire `usage_events`, `credit_purchases`, `provider_health_checks`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
@@ -817,14 +827,18 @@ Inchangé.
 ### 8.6 Alerte de solde bas (90% consommé) & confirmation de recharge
 Dans la même transaction que le débit d'usage (§8.1bis), après mise à jour de `user_billing.balance`, le service d'ingestion vérifie si `balance <= 0.1 × last_purchase_credits` et si `low_balance_alert_sent_at` est `null`. **Si `last_purchase_credits` est `null`** — compte crédité uniquement par ajustement admin, sans achat — il n'y a pas de seuil et aucune alerte n'est envoyée. Sinon : event Inngest `credit_balance.low`, consommé par une function dédiée qui envoie l'e-mail via Resend et fixe `low_balance_alert_sent_at` (remis à `null` à chaque nouvel achat réussi). Par ailleurs, la function `send-purchase-confirmation` (déclenchée par `onPaymentSucceeded`) envoie l'e-mail de confirmation **et** insère une `user_notifications` (type `purchase_confirmation`) pour la cloche in-app.
 
-> **Décision** : le seuil se calcule sur les crédits du **dernier achat réussi**, pas sur le cumul à vie — cohérent avec la remise à `null` de `low_balance_alert_sent_at` à chaque recharge, qui indique que l'alerte est pensée par cycle de recharge. Avec un cumul à vie, un utilisateur ayant rechargé plusieurs fois recevrait l'alerte bien avant d'avoir consommé 90% de ce qu'il lui reste réellement de disponible (ex. dix recharges de 25$ → alerte à 6 500 crédits restants, soit un forfait entier).
+> **Décision** : le seuil se calcule sur les crédits du **dernier achat réussi**, pas sur le cumul à vie — cohérent avec la remise à `null` de `low_balance_alert_sent_at` à chaque recharge, qui indique que l'alerte est pensée par cycle de recharge. Avec un cumul à vie, un utilisateur ayant rechargé plusieurs fois recevrait l'alerte bien avant d'avoir consommé 90% de ce qu'il lui reste réellement de disponible (ex. dix recharges de 25$ → alerte à 8 000 crédits restants, soit un forfait entier).
 
-### 8.7 Archivage des prompts et réponses
-Décision actée : le contenu complet des prompts et réponses (pas seulement les métadonnées) est loggé. Recommandation :
-- **Ne pas** stocker ces contenus dans Postgres (volumétrie, coût, et ce n'est pas un usage relationnel) ni dans evlog (pensé pour des événements structurés compacts, pas de gros payloads texte — voir §8.8).
-- Le service d'ingestion écrit un objet JSON par requête (prompt, réponse, `request_id`, `user_id`, `model`, timestamps) dans le bucket R2 déjà provisionné (ou un bucket dédié `teggrouter-logs`), sous une clé `logs/{request_id}.json`. `usage_events.request_id` sert de pointeur — aucune duplication du contenu en base.
-- **Politique de rétention** : suppression automatique après **90 jours** (décision actée), via une règle de cycle de vie R2 — cohérent avec le principe de minimisation des données du RGPD et avec l'engagement affiché en §1/FAQ de ne pas conserver indéfiniment ces contenus. Cette durée est à refléter dans `/privacy`.
-- Usage prévu : investigation ponctuelle en cas de signalement d'abus ou de support technique — pas de scan automatique en temps réel prévu dans ce document.
+### 8.7 Prompts et réponses : rien n'est archivé
+**Décision inverse de celle qui figurait ici** : aucun contenu de prompt ni de réponse n'est jamais écrit — ni en base, ni dans evlog, ni sur R2. Le callback de succès LiteLLM envoie au service d'ingestion des compteurs (`request_id`, tokens, latence, statut — §8.1bis), jamais le texte échangé, et `litellm_settings.turn_off_message_logging` désactive la journalisation des messages côté proxy lui-même.
+
+Ce que ça change concrètement :
+- La politique de fair use n'a volontairement **pas de liste de contenus interdits** (§1) : elle s'instruit par le volume et le motif d'usage, que `usage_events` porte déjà (utilisateur, modèle, tokens, horodatage, statut). Un signalement d'abus s'investigue depuis ces compteurs et depuis ce que le rapporteur fournit lui-même, pas depuis un contenu qu'on aurait conservé.
+- Pour le support, l'utilisateur joint son propre prompt au ticket s'il veut qu'un membre du staff le voie (§8.5) — ce n'est jamais la plateforme qui le retient de son côté.
+- R2 ne sert donc qu'aux pièces jointes de ticket (§8.5) : pas de bucket ni de préfixe `logs/`, pas de règle de cycle de vie à 90 jours, pas de fonction `archive-prompt-log`.
+- **Posture RGPD renforcée** : `/privacy` et la FAQ passent de « conservé 90 jours » à « non conservé » — une garantie plus forte, et un argument commercial réel pour une cible qui envoie du code propriétaire dans ses prompts.
+
+Le fournisseur amont, lui, conserve de son côté (`"store": true`, `prompt_cache_retention: "24h"` observés dans sa réponse) quoi qu'on fasse ici : c'est précisément pour ça que la FAQ doit obtenir sa politique de rétention et d'entraînement par écrit avant de publier une réponse en son nom (§7.1).
 
 ### 8.8 Observabilité applicative — evlog
 - **SvelteKit** : `evlog/sveltekit` — `createEvlogHooks()` dans `hooks.server.ts`, logger accessible via `event.locals.log` et `useLogger()`, un "wide event" structuré émis par requête (méthode, route, statut, durée, contexte ajouté via `log.set()` au fil du handler).
@@ -889,7 +903,7 @@ Inchangé dans le principe (query/command/form uniquement, pas de `load()` hors 
 
 ## 10. Tests
 
-- **Unitaires** : inchangé + rendu markdown (`render-model-doc.ts`, vérifier l'absence d'exécution de code embarqué), calcul du seuil de solde bas, contrainte d'ajustement (**montant signé, non nul**, libellé et raison obligatoires — un ajustement négatif est un cas de test, pas une anomalie), et **`lib/pricing.ts`**. Ce dernier est le seul module dont une erreur se paie directement en argent : tester les **bornes exactes** (9 999 / 10 000 / 10 001, puis 100 000 / 100 001), une requête portant des `tool_usage` non nuls, la détection de divergence entre `total_tokens` annoncé et `input + output`, et le refus d'une grille dont une tranche dépasserait une borne fournisseur.
+- **Unitaires** : inchangé + rendu markdown (`render-model-doc.ts`, vérifier l'absence d'exécution de code embarqué), calcul du seuil de solde bas, contrainte d'ajustement (**montant signé, non nul**, libellé et raison obligatoires — un ajustement négatif est un cas de test, pas une anomalie), et **`packages/shared/src/pricing.ts`** (`pricing.spec.ts`, `bun test`). Ce dernier est le seul module dont une erreur se paie directement en argent : tester les **bornes exactes** (9 999 / 10 000 / 10 001, puis 100 000 / 100 001), une requête portant des `tool_usage` non nuls, la détection de divergence entre `total_tokens` annoncé et `input + output`, et le refus d'une grille dont une tranche dépasserait une borne fournisseur.
 - **Composants** : + `NotificationBell`, `ModelDocEditor` (édition + preview), `CreditAdjustmentForm` (raison obligatoire).
 - **Intégration** : + notification Telegram et e-mail Resend mockés (`msw`), garde d'accès `moderator` (accès `support`/`models` en lecture, refus sur `users`/`payments`/`stats`/`settings`).
 - **E2E** :
@@ -949,7 +963,6 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 | `PROVIDER_HEALTH_URL` | Contrôle global de disponibilité du fournisseur, renvoyant `{"ok": true}` (§8.1ter). 🔒 Sa **valeur** identifie le fournisseur et n'apparaît nulle part dans ce document |
 | `LITELLM_DATABASE_URL` | Base **propre à LiteLLM**, distincte de `DATABASE_URL` (§2). Lue par `reconcile-spend-logs` |
 | `LITELLM_ADMIN_BASE_URL` / `LITELLM_ADMIN_API_KEY` | Intégration LiteLLM côté usage (§8.4, `sync-usage-events`) — distinct de `PROVIDER_HEALTH_URL`, qui ne sert que le contrôle de disponibilité |
-| `R2_ACCOUNT_ID` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_LOGS_BUCKET_NAME` | Archivage des prompts/réponses (§8.7) — bucket dédié ou préfixe dans le même bucket |
 | `RESEND_API_KEY` | Confirmation d'achat, alerte de solde bas |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_STAFF_CHAT_ID` | Notification du staff sur nouveau ticket/message |
 | `INNGEST_EVENT_KEY` / `INNGEST_SIGNING_KEY` | `serve()` des functions |
@@ -987,7 +1000,6 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 - Service d'ingestion déployé séparément (même VPS ou VPS dédié selon la charge), dépendance uniquement à la DB partagée.
 - **Premier compte admin** : `bun run create-admin` (depuis `apps/web`) exécute `scripts/create-admin.ts`, qui crée le compte avec `role = "admin"` à partir de `ADMIN_DEFAULT_EMAIL`/`ADMIN_DEFAULT_PASSWORD`, en attente d'enrôlement TOTP à la première connexion — à lancer une fois après le premier déploiement, avec changement du mot de passe par défaut recommandé immédiatement après.
 - Toujours `test_mode` DodoPayments en développement, bascule explicite en `live_mode` en production.
-- Politique de rétention R2 pour les logs de prompts (§8.7) : **90 jours**, via une règle de cycle de vie R2 à configurer avant la mise en production réelle.
 - **Sauvegarde/reprise après sinistre** (Postgres, VPS) : gérée directement par Eric, hors périmètre de ce document.
 
 ---
@@ -1000,12 +1012,12 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 | **J2 — Pages publiques & légal** | Accueil, pricing, politique de remboursement, CGU/CGV, confidentialité, fair use, FAQ, index des docs d'intégration | Le site public est consultable, le cadre légal et l'engagement "pas d'entraînement sur vos données" sont visibles |
 | **J3 — Catalogue de modèles & clés API** | `models.remote.ts`, `api-keys.remote.ts`, LiteLLM admin, catalogue public avec fiches rendues en markdown (mdsvex) et gabarit de rédaction | Un utilisateur peut créer/révoquer une clé ; un visiteur peut parcourir le catalogue avec de vraies fiches modèle |
 | **J4 — Crédits (sans paiement réel)** | `user_billing`, `credit_adjustments`, `credits.remote.ts` | UI de crédits fonctionnelle sans dépendre du paiement |
-| **J5 — Paiement réel & socle de facturation** | `checkout.remote.ts` + `@dodopayments/sveltekit`, webhook + créditation côté ingestion, `billing_pricing` + `lib/pricing.ts` (Étape 5bis) et reprise du texte public (Étape 5ter) | Achat réel (test_mode) de bout en bout. **Plus rien ne bloque la facturation à l'usage** : elle ne dépend plus d'un champ fournisseur mais d'une grille locale (§8.1bis), donc elle est livrable dès J6 |
+| **J5 — Paiement réel & socle de facturation** | `checkout.remote.ts` + `@dodopayments/sveltekit`, webhook + créditation côté ingestion ; ~~`billing_pricing` + `packages/shared/src/pricing.ts`~~ **fait en avance** (Étape 5bis.1-3) et reprise du texte public (Étape 5ter, partielle) | Achat réel (test_mode) de bout en bout. **Plus rien ne bloque la facturation à l'usage** : elle ne dépend plus d'un champ fournisseur mais d'une grille locale (§8.1bis), donc elle est livrable dès J6 |
 | **J6 — Usage, Uptime & Performance** | Ingestion LiteLLM, uptime dérivé de `usage_events` et contrôle global de disponibilité (§8.1ter), `usage.remote.ts` | Usage réel visible, uptime reflétant ce que les utilisateurs ont vécu, et aucune requête d'inférence dépensée à le mesurer |
 | **J7 — Support utilisateur** | `support.remote.ts`, `attachments.remote.ts` côté `(app)` | L'utilisateur peut ouvrir un ticket et échanger, y compris pièces jointes |
 | **J8 — Docs d'intégration par outil** | Priorité **Codex, Cursor, Zed**, puis les autres outils | Guides complets pour les trois outils prioritaires |
 | **J9 — Admin & modération** | Auth staff (TOTP obligatoire admin + moderator), `(admin)/admin/support` (réponse aux tickets, escalade modérateur→admin plutôt que ban direct), gestion users/paiements/stats/modèles (admin), ajustement de crédit additif avec raison, annonces diffusées, export RGPD à la demande, notifications in-app (ajustements, recharges, annonces) | Le staff répond au support, un admin gère la plateforme, un modérateur a un accès strictement scopé et escalade au lieu de bannir |
-| **J10 — Observabilité, notifications & conformité** | evlog (drain fichier local), notification Telegram (canal unique) sur nouveau ticket, e-mails Resend (confirmation d'achat, solde bas à 90%, opt-in marketing), archivage R2 des prompts/réponses (rétention 90 jours), suppression de compte en libre-service | Le staff est notifié en temps réel, les utilisateurs reçoivent les e-mails attendus avec consentement marketing respecté, les logs de prompts sont archivés et purgés à 90 jours |
+| **J10 — Observabilité, notifications & conformité** | evlog (drain fichier local), notification Telegram (canal unique) sur nouveau ticket, e-mails Resend (confirmation d'achat, solde bas à 90%, opt-in marketing), suppression de compte en libre-service | Le staff est notifié en temps réel, les utilisateurs reçoivent les e-mails attendus avec consentement marketing respecté, aucun contenu de prompt n'est jamais conservé |
 | **J11 — Durcissement** | E2E complets, monitoring/alerting, script `create-admin` documenté, revue de sécurité | Plateforme prête pour un vrai trafic payant |
 
 ---
@@ -1049,21 +1061,32 @@ Inchangé.
 ## Étape 5bis — Socle de facturation
 
 **Préalable à l'Étape 6 : sans lui le service d'ingestion ne peut facturer strictement rien.**
+**Points 1 à 3 : faits.** Reste le point 4, l'écran admin (§7.3).
 
-1. Table `billing_pricing` + colonne `usage_events.pricing_id` (§5), migration drizzle-kit.
-2. `lib/pricing.ts` : `tierFor`, `creditsFor`, `billableTokens`, `evaluate`, `recommendSaleTiers`
-   — pur, sans accès base, testé unitairement. Les bornes de tranche et l'assiette sont les deux
-   endroits où une erreur se paie en argent réel, donc ils se testent, y compris sur les bornes
-   exactes (10 000 et 100 000) et sur une requête portant des tokens d'outils.
-3. Grille initiale chargée en base, forfaits mis à jour dans `lib/config/packs.ts`.
-4. `admin-billing.remote.ts` + la route `(admin)/admin/billing` (§7.3). L'écran peut venir après
-   les points 1-3 : il sert à décider d'une grille, pas à en avoir une.
+1. ~~Table `billing_pricing` + colonne `usage_events.pricing_id`~~ — **fait.** Migration
+   `0003_billing_foundation`, qui ajoute aussi `provider_health_checks`, `models.family` et
+   `models.api_surfaces` (§5), et charge la grille initiale en même mouvement (point 3).
+2. ~~`lib/pricing.ts` : `tierFor`, `creditsFor`, `billableTokens`, `evaluate`,
+   `recommendSaleTiers`~~ — **fait**, dans `packages/shared/src/pricing.ts` et non
+   `apps/web/src/lib/pricing.ts` (voir la note ci-dessous). Pur, sans accès base, testé
+   unitairement — bornes exactes (9 999/10 000/10 001, 100 000/100 001), tokens d'outils qui
+   font changer de tranche, divergence de `total_tokens`, refus d'une grille dont une tranche
+   dépasserait une borne fournisseur.
+3. ~~Grille initiale chargée en base, forfaits mis à jour~~ — **fait.** La migration insère la
+   grille 2.7/13/100 cauris → 3.5/16/125 crédits ; `packages/shared/src/packs.ts` porte
+   8 000/20 000/34 000 credits (320/333/340 crédits par dollar).
+4. `admin-billing.remote.ts` + la route `(admin)/admin/billing` (§7.3) — reste à faire.
 
-> Le service d'ingestion et l'écran admin partagent `lib/pricing.ts`. Tant que `apps/ingestion`
-> n'a pas de moyen d'importer depuis `apps/web`, il faudra trancher : déplacer le module dans
-> `packages/db` (qui n'est plus alors uniquement un schéma), créer un quatrième paquet partagé, ou
-> dupliquer en assumant. **Ne pas dupliquer en silence** — deux grilles qui divergent produisent
-> une facturation que l'écran admin déclare juste.
+> **Tranché : quatrième paquet.** Le service d'ingestion et l'écran admin partagent
+> `@teggrouter/shared`, lié en `file:` depuis `apps/web`, `apps/ingestion` **et** `packages/db`.
+> Un lien `file:` imbriqué (db → shared, alors que web → db est lui-même un `file:`) casse
+> `bun install` — mesuré, pas supposé : les deux chaînes de chemin relatif qui atteignent le
+> même répertoire (`file:../../packages/shared` depuis web, `file:../shared` depuis db)
+> diffèrent, et Bun refuse de résoudre la seconde dès que web installe l'arbre complet.
+> `packages/db` importe donc `@teggrouter/shared` par un chemin relatif plutôt que par une
+> dépendance déclarée — détaillé dans `packages/db/README.md`. `@teggrouter/shared` expose
+> aussi les constantes (`MODEL_FAMILIES`, `API_SURFACES`, `USAGE_STATUSES`…), les contrats
+> d'events Inngest et les drivers e-mail/Telegram (§2, §4).
 
 ## Étape 5ter — Reprise du texte public
 
@@ -1077,20 +1100,19 @@ facturation — et, pour `/terms`, un engagement contractuel qui contredit le d�
    `(app)/usage/+page.svelte`. Les quatre premières la présentent comme un avantage, donc il ne
    suffit pas de la retirer : il faut lui substituer l'argument qui la remplace (§1 — la tranche
    ne punit pas le gros contexte).
-2. **Le tarif au token explicite** : le tableau « cost per million tokens », colonnes
-   Input/Output, dans `(marketing)/pricing/+page.svelte`. Les huit `pricing_note` du seed disent
-   la même chose ; le seed utilise `.onConflictDoNothing()`, donc **relancer le seed ne les
-   corrigera pas** sur une base déjà remplie — il faut un `UPDATE` explicite.
+2. **Le tarif au token explicite** dans `(marketing)/pricing/+page.svelte` : le tableau « cost
+   per million tokens », colonnes Input/Output — reste à faire, c'est une page. ~~Les huit
+   `pricing_note` du seed~~ — **fait** : la migration `0003_billing_foundation` porte l'`UPDATE`
+   explicite que le seed lui-même ne pouvait pas fournir (`.onConflictDoNothing()` ne touche pas
+   une base déjà remplie), et le catalogue seedé ne porte plus de chiffre par token du tout.
 3. **L'ancienne règle inscrite dans l'UI** : `components/usage/UsageSummary.svelte` (« arrived
    without a cost from the provider and were not charged ») et la convention du tiret cadratin de
    `UsageTable.svelte`. L'absence de coût fournisseur n'est plus un motif de non-débit ; le tiret
    ne signale plus qu'une requête échouée ou une tranche non résolue (§8.1bis).
-4. **Les valeurs de forfait** : `lib/config/packs.ts` porte 6 500 / 18 000 / 33 000 et passe à
-   8 000 / 20 000 / 34 000. Aucun achat réel n'existe encore, donc
-   `credit_purchases.credits_granted` n'a aucun historique à réconcilier — **c'est le seul moment
-   où ce changement est gratuit**. Le commentaire du fichier interdit par ailleurs de publier un
-   taux par dollar alors que deux pages en affichent un : avec 320 / 333 / 340 la progression est
-   croissante (§1), donc c'est l'interdiction qu'il faut retirer, pas l'affichage.
+4. ~~Les valeurs de forfait~~ — **fait** : déplacées dans `packages/shared/src/packs.ts`
+   (l'ancien `lib/config/packs.ts` est supprimé), 8 000 / 20 000 / 34 000 crédits, l'ancienne
+   interdiction de publier un taux par dollar retirée — 320 / 333 / 340 est croissant (§1), donc
+   `/pricing` peut l'afficher, ce qu'elle fait déjà.
 5. **Les deux clauses contractuelles de `/terms`** (§7.1), rédigées au mot près : débit sur la
    grille teggrouter, et absence de grand-père sur un reprix.
 6. **`(marketing)/home.e2e.ts`** vérifie des chaînes exactes de l'accueil et casse avec la
@@ -1131,9 +1153,9 @@ Inchangé — écriture `usage_events` enrichie (latence/statut), branchement de
 ## Étape 10 — Observabilité, notifications & conformité
 1. Configuration d'`evlog/fs` (drain fichier local, décision actée) sur les deux services.
 2. `resend` : e-mail de confirmation d'achat (+ notification in-app, §8.6), e-mail de solde bas (fonction `check-low-balance-and-notify`), reset de mot de passe staff côté SvelteKit/better-auth ; respect de `marketing_opt_in` pour tout envoi marketing.
-3. Archivage R2 des prompts/réponses par requête (`archive-prompt-log`), règle de cycle de vie R2 à **90 jours**.
+3. ~~Archivage R2 des prompts/réponses~~ — abandonné (§8.7) : le callback LiteLLM n'envoie que des compteurs, aucun contenu n'est jamais écrit. Rien à faire à cette étape.
 
 ## Étape 11 — Durcissement
 1. Suite E2E complète (parcours anonyme, utilisateur, modérateur, admin).
 2. Monitoring/alerting : webhooks en échec, désynchronisation Inngest, erreurs LiteLLM, fournisseur injoignable (§8.1ter), échecs d'envoi Telegram/Resend, tentatives de connexion staff échouées.
-3. Bascule `test_mode` → `live_mode` DodoPayments, revue de sécurité complète, vérification finale de la politique de rétention des logs de prompts.
+3. Bascule `test_mode` → `live_mode` DodoPayments, revue de sécurité complète, vérification que LiteLLM n'écrit aucun contenu de prompt (`turn_off_message_logging` actif, §8.7).
