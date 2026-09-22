@@ -451,11 +451,12 @@ Note : le catalogue de modèles (`/models`, `/models/[slug]`) et les docs d'int�
 - **usage_events** — `id` (`bigserial` : table la plus volumineuse, clé monotone pour la localité d'index), `user_id` (nullable, `set null`), `litellm_key_id`, `model`, `prompt_tokens`, `completion_tokens`, `total_tokens` (l'assiette facturable — entrée + sortie + outils, pas le total annoncé par le fournisseur, §8.1bis), `cost_credits` (nullable), `latency_ms`, `ttft_ms`, `status` (`success`/`incomplete`/`error`/`timeout` — `incomplete` facturé comme un succès, §8.1bis), `request_id` (**unique** — Inngest réessaie ses functions, sans cette contrainte un rejeu débite deux fois ; c'est aussi la seule clé d'idempotence, plus de pointeur vers un log de prompt puisque rien n'en est archivé, §8.7), `pricing_id` (nullable, `set null` → `billing_pricing`), `created_at`. `pricing_id` enregistre **quelle version de grille a produit `cost_credits`** : sans lui, un débit cesse d'être explicable au premier reprix — la ligne dit 16 crédits, la grille en vigueur en dit 18, et rien ne rappelle que les deux étaient justes au moment où elles ont été écrites
 - **model_health_checks** — `id` (`bigserial`), `model_slug`, `checked_at`, `is_available` (bool), `latency_ms`. **Les deux tables coexistent depuis l'Étape 5bis** : cinq fichiers lisent ou écrivent encore `model_health_checks` (`models.remote.ts`, `admin-models.remote.ts`, le schéma, les deux scripts de seed), et sa suppression attend l'Étape 6/7, qui bascule ces cinq fichiers sur l'uptime dérivé de `usage_events` avant de faire tomber la table — un `DROP` pur, sans invite de renommage.
 - **provider_health_checks** — `id` (`bigserial`), `checked_at`, `is_available` (bool), `latency_ms`, **sans `model_slug`** — parce que le §8.1ter supprime les sondes par modèle, qui coûtaient une requête d'inférence facturée à chaque passage, et les remplace par un contrôle global du fournisseur (`GET PROVIDER_HEALTH_URL`, gratuit) plus un uptime dérivé de `usage_events`. Existe déjà en base ; alimentée à partir de l'Étape 6, quand le cron `check-provider-health` du service d'ingestion tourne.
+- **provider_model_snapshots** — `id` (`bigserial`), `checked_at`, `model_ids` (`jsonb`, tableau trié des ids texte du fournisseur ayant `capabilities` incluant `responses`). Append-only comme `billing_pricing` ; « dernière » = `order by checked_at desc limit 1`. Alimentée par le cron `check-provider-catalogue` (§8.4) toutes les trois jours — gratuit, un seul `GET {PROVIDER_API_BASE}/models`, jamais d'inférence. N'entraîne aucune écriture dans `models` : un id apparu ou disparu déclenche une alerte Telegram, pas une ligne automatique — ajouter un modèle reste une décision humaine (famille, fiche, tarif).
 - **models** — `slug` (PK), `litellm_model_name` (**le raccord vers le proxy** : sans colonne explicite, la correspondance repose sur une convention de nommage et les deux catalogues divergent — égale `slug` partout dans le seed, §8.1), `display_name`, `provider`, `family` (`text`, CHECK sur les cinq familles), `description` (résumé court), `context_length`, `reference_docs` (JSONB), `pricing_note`, `doc_url`, `coding_tool_integration_notes`, `is_active`, `is_available`, `api_surfaces` (JSONB, tableau parmi `chat_completions`/`responses`/`messages`, défaut les trois), `sort_order`, `released_at`, `created_at`, `updated_at`
 
   **`is_active` et `is_available` sont deux choses différentes et doivent le rester.** `is_active` dit *publié au catalogue* — une décision commerciale. `is_available` dit *opérationnel en ce moment* — un constat technique, posé à la main depuis le back-office (§7.3). Les confondre ferait disparaître du catalogue un modèle temporairement en panne, et celui qui l'appelait depuis son éditeur n'aurait aucune explication ; séparés, il reste visible et marqué indisponible
 
-  **`family` et `api_surfaces` existent depuis l'Étape 5bis**, résolvant l'incertitude qui figurait ici : les cinq familles (claude, gpt, qwen, deepseek, glm) sont désormais une colonne, pas une convention de nommage sur `provider` ; et `api_surfaces` dit quelles des trois surfaces du §8.1 un modèle sert, avec les trois par défaut puisque LiteLLM traduit entre elles. Ni l'une ni l'autre colonne n'est un enum Postgres : `text`/`jsonb` + `CHECK` dérivés des constantes `MODEL_FAMILIES`/`API_SURFACES` de `@teggrouter/shared`, pour que la seule source de vérité soit le tuple TypeScript. Le seed ne contient plus que les cinq familles voulues — gemini et llama en sont sortis, glm y est entré.
+  **`family` et `api_surfaces` existent depuis l'Étape 5bis**, résolvant l'incertitude qui figurait ici : les cinq familles (claude, gpt, qwen, deepseek, glm) sont désormais une colonne, pas une convention de nommage sur `provider` ; et `api_surfaces` dit quelles des trois surfaces du §8.1 un modèle sert, avec les trois par défaut puisque LiteLLM traduit entre elles. Ni l'une ni l'autre colonne n'est un enum Postgres : `text`/`jsonb` + `CHECK` dérivés des constantes `MODEL_FAMILIES`/`API_SURFACES` de `@teggrouter/shared`, pour que la seule source de vérité soit le tuple TypeScript. `MODEL_FAMILIES` garde cinq valeurs possibles, mais **le seed n'en peuple que deux** (`claude`, `gpt`) — mesuré au §8.1 : `qwen`, `deepseek` et `glm` n'existent pas chez le fournisseur mesuré, et rester dans le CHECK ne coûte rien en attendant un fournisseur qui les servirait.
 
 - **model_docs** — `model_slug` (FK), `content_md` (texte markdown, rendu via §8.10), `updated_at`, `updated_by`
 - **support_tickets** — `id`, `user_id` (cascade), `subject`, `status` (`open`/`pending`/`closed`), `assigned_to` (nullable, `set null` — assigné au premier membre du staff qui répond via `replyToTicket`, réassignable par un admin), `escalated_at` (nullable — l'action « Signaler à un admin » du modérateur, §6.2), `created_at`, `updated_at`
@@ -621,10 +622,36 @@ Admin API inchangée (`createKey`, `revokeKey`, `updateKeyBudget`, `getKeyInfo`,
 les clients Claude natifs. LiteLLM traduit entre elles ; ne servir que Responses réduirait le §7.1
 à un seul de ses trois guides prioritaires.
 
-> ⚠️ **Question ouverte chez le fournisseur** : les cinq familles passent-elles toutes par
-> `/v1/responses`, ou servent-ils des endpoints distincts par famille ? Le seul payload observé
-> est une réponse Responses pour un modèle gpt. Tant que ce n'est pas vérifié, la traduction que
-> LiteLLM devra faire n'est pas connue, et le nombre de surfaces réellement servables non plus.
+**Résolu par mesure (Étape 5bis)** : le catalogue réel du fournisseur ne couvre que **deux
+familles, `claude` et `gpt`** — `qwen`, `deepseek` et `glm` n'existent pas chez ce fournisseur
+et sont sortis du seed (`MODEL_FAMILIES` les garde comme valeurs de CHECK valides, pour un
+fournisseur futur qui les servirait). Les deux familles présentes routent correctement sur les
+**trois surfaces** sous l'hypothèse `openai/<slug>` : les six combinaisons famille × surface
+testées atteignent toutes le fournisseur réel et reçoivent une erreur structurée de sa part
+(402 solde, ou 503 le modèle étant `temporarily_unavailable` chez lui à l'heure du test) —
+jamais une erreur de routage (400/404) côté LiteLLM. Aucune correction de `config.yaml` n'a
+donc été nécessaire.
+
+> 🛑 **Le corps d'erreur du fournisseur passe tel quel jusqu'au client final.** Mesuré : un 402
+> ou 503 amont traverse LiteLLM sans filtrage et atteint qui a appelé le proxy avec les mots
+> exacts du fournisseur. Rien d'alarmant tant que le seul appelant est nous-mêmes en test, mais
+> **un vrai utilisateur recevrait la même chose** si son propre appel touchait un cas non
+> couvert par `async_pre_call_hook` (ex. notre solde interne dit "ok" mais le compte réel chez
+> le fournisseur est à sec). À corrigir avant le go-live : `async_post_call_failure_hook` dans
+> `custom_callbacks.py` doit réécrire ces corps en un message générique, pas les laisser passer.
+
+**Résolu par mesure (Étape 5bis, second passage, compte fournisseur approvisionné)** :
+`tool_usage` (dont `web_search.num_requests`), `incomplete`, et le mécanisme de détection
+utilisable en pratique — voir §8.1bis, qui referme les trois questions ouvertes précédentes.
+Reste ouvert : la borne des 10 000 (aucune requête n'a été construite pile sur cette limite
+pendant cette session).
+
+> ⚠️ **`gpt-6-astra` refuse les outils sur `/v1/chat/completions`** (400 `Use /v1/responses
+> for tools with GPT-6 Astra`), alors que `gpt-5.6-terra` les y accepte sans problème — un
+> comportement propre au modèle, pas à la famille ni à la surface en général. Un client qui
+> passe des `tools` sur `/v1/chat/completions` pour `gpt-6-astra` spécifiquement recevra cette
+> erreur amont telle quelle (voir le 🛑 juste au-dessus). À documenter dans le guide du modèle
+> à l'Étape 5ter plutôt qu'à corriger ici — ce n'est pas un bug du proxy.
 
 > ⚠️ **Le guide Codex du §7.1 n'a pas de clé `wire_api`**, et Codex bascule par défaut sur
 > `responses` pour un fournisseur personnalisé. C'est le premier guide de la liste et le plus
@@ -655,9 +682,15 @@ de l'inférence dans ce cas revient à la donner sans pouvoir la débiter.
 **Format des clés : `sk-tgr_…`.** Le préfixe `sk-` satisfait les outils qui le valident avant même
 d'appeler l'API — plusieurs supposent une clé OpenAI — et `tgr_` marque l'origine dans un log ou un
 gestionnaire de mots de passe. ⚠️ `lib/config/integrations.ts` annonce `tgr_your_key_here` à deux
-endroits : faux dans les deux cas. Reste à vérifier que LiteLLM accepte qu'on lui impose le format ;
-son `/key/generate` prend un paramètre `key` dans certaines versions, ce qui permettrait de frapper
-la clé nous-mêmes sans rien changer à la propriété « le secret n'est jamais stocké ».
+endroits : faux dans les deux cas, à corriger à l'Étape 5ter. **Vérifié contre l'image
+`ghcr.io/berriai/litellm:v1.102.0`** (§12) : `/key/generate` accepte un paramètre `key` frappé par
+l'appelant et le renvoie tel quel — une clé `sk-tgr_<hex>` testée en local est repartie identique,
+sans drapeau à poser. `server/litellm/index.ts` (Étape 5ter) mintera donc le secret lui-même, comme
+il mint déjà l'alias `tr_<uuid>` (`litellm_key_id`). **Mesuré aussi : `/key/generate` doit
+recevoir `user_id` à la création**, sans quoi `standard_logging_object.metadata.user_api_key_user_id`
+reste `null` sur toute requête faite avec cette clé — un `/key/generate` qui n'envoie que
+`key_alias` (comme testé initialement) laisse ce champ vide côté LiteLLM même si notre propre
+table `litellm_keys` a le bon `user_id`.
 
 > 🛑 **Ne jamais poser de `max_budget` sur une clé.** LiteLLM le ferait respecter en dollars
 > calculés depuis sa propre table de prix publics, qui ne sait rien des cauris ni des tranches. Des
@@ -736,35 +769,72 @@ Trois faits, tous porteurs :
 > différence de comportement entre les deux chemins est exactement le genre de détail qui aurait
 > fait perdre la facturation si nous en avions dépendu.
 
-> ⚠️ **Question ouverte, et angle mort connu : ce que le callback de succès reçoit exactement.**
-> Pour une requête Responses, on ne sait pas encore s'il reçoit le payload brut, l'objet converti,
-> ou les deux — et c'est là que se joue la récupération de `tool_usage`. À mesurer contre un proxy
-> réel avant l'Étape 6, pas à supposer.
+> **Résolu par mesure (Étape 5bis, second passage)** : le callback reçoit `original_response`,
+> le corps brut amont — jamais l'objet converti — mais **seulement sur une requête non
+> streamée**. Son *shape* suit l'API amont que LiteLLM a réellement appelée, pas la surface
+> cliente : sous l'hypothèse `openai/<slug>`, `/v1/responses` **et** `/v1/messages` appellent
+> toutes les deux l'API Responses du fournisseur et reçoivent le même corps « Responses-shaped »
+> (une clé `status`), où `tool_usage` (dont `web_search.num_requests`) vit **au niveau racine,
+> à côté de `usage`, jamais dedans** — confirmé en forçant une vraie recherche web sur
+> `/v1/responses` : `tool_usage.web_search.num_requests` passe de `0` à `1`. `/v1/chat/completions`
+> reçoit un corps « Chat Completions-shaped » (clé `choices`) qui **n'a structurellement aucun
+> champ `tool_usage`** — et le fournisseur refuse d'ailleurs categoriquement un outil
+> `web_search` sur cette surface (400 `Supported values are: 'function' and 'custom'`), donc
+> l'angle mort ne peut pas s'y produire pour ce tool-là précisément.
 >
-> Ce qui rend la question sérieuse, c'est que **l'alerte de divergence ci-dessus ne rattrape pas ce
-> cas**. Elle compare le `total_tokens` annoncé à `input + output`, donc elle voit ce que le
-> fournisseur compte *dans* `usage` — elle ne voit rien d'un bloc `tool_usage` qui ne nous serait
-> jamais parvenu. On sous-facturerait en silence, et le seul filet restant serait la réconciliation
-> périodique contre leur facture.
+> **Sur une requête streamée, `original_response` est inutilisable** — mesuré comme une
+> coroutine jamais attendue (`/v1/chat/completions`) ou `None` (`/v1/responses`, y compris en
+> plein appel d'outil, alors que le dernier événement SSE contient bel et bien `tool_usage`
+> sur le fil). Le filet ne casse pas la facturation elle-même : `standard_logging_object.total_tokens`
+> reste correct en streaming (c'est lui qui fixe la tranche), donc le coût réel est toujours
+> perçu. Ce qui se perd, c'est la **visibilité** sur `tool_usage`/`web_search.num_requests` —
+> `custom_callbacks.py` renvoie `tool_usage_known: false` sur tout appel streamé, avec ou sans
+> outil. Tant que la facturation reste au tier sur `total_tokens` (aucun supplément forfaitaire
+> par recherche web), ce n'est pas un manque à gagner ; ça le deviendrait le jour où une
+> facturation séparée du `num_requests` serait ajoutée.
 
 #### Quand débiter
 
-Débit **uniquement** sur une requête réussie (`status: "completed"`), dans la même transaction que
-l'insertion de `usage_events`, sans hold. `cost_credits` reste `NULL` quand la requête a échoué, ou
-quand sa tranche n'a pas pu être résolue — un cas laissé à un humain plutôt que deviné.
-`usage_events.pricing_id` enregistre la version de grille qui a produit le montant, sans quoi un
-débit devient inexplicable dès le premier reprix.
+Débit sur `status in ('success', 'incomplete')` (§ décisions actées : `incomplete` débité comme
+un succès), dans la même transaction que l'insertion de `usage_events`, sans hold. `cost_credits`
+reste `NULL` quand la requête a échoué, ou quand sa tranche n'a pas pu être résolue — un cas laissé
+à un humain plutôt que deviné. `usage_events.pricing_id` enregistre la version de grille qui a
+produit le montant, sans quoi un débit devient inexplicable dès le premier reprix.
+
+**Détecter `incomplete`, mesuré (Étape 5bis, second passage) : jamais via
+`status_fields.llm_api_status`**, qui vaut `"success"` sur toute requête ayant atteint l'amont,
+truncature ou non — confirmé en forçant une troncature réelle sur les trois surfaces. Le signal
+correct est dans `original_response`, lu selon son *shape* (voir `_parse_original_response` /
+`_map_status` dans `custom_callbacks.py`) : `status == "incomplete"` (Responses-shaped, donc
+`/v1/responses` et `/v1/messages`), `choices[0].finish_reason == "length"`
+(`/v1/chat/completions`), ou `stop_reason == "max_tokens"` (Anthropic natif, pas encore servi ici).
+**Angle mort restant, mesuré et non corrigé** : sur une requête **streamée** vers
+`/v1/chat/completions`, aucun champ fiable ne distingue une troncature — `original_response` est
+une coroutine jamais attendue, et même
+`standard_logging_object["response"]["choices"][0]["finish_reason"]` ment (lu `"stop"` alors que
+le fil disait `"length"` — la rédaction de `response` pour `turn_off_message_logging` écrase la
+vraie valeur au passage). Sans conséquence sur le montant débité (`incomplete` coûte le même prix
+que `success`), mais la trace distincte que promet la décision actée se perd silencieusement pour
+ce cas précis ; fermer cet angle mort demanderait d'inspecter le flux SSE lui-même, hors périmètre
+de cette session.
 
 #### Questions ouvertes chez le fournisseur
-
-Non résolues, et elles portent sur des chiffres :
 
 1. **La borne des 10 000** — « au maximum 10 000 » (Express) et « between 10,000 and 100,000 »
    (Étendu) la revendiquent toutes les deux. L'écart vaut 4,8× sur la requête qui s'y trouve.
    Lecture retenue en attendant : borne **haute incluse**, donc 10 000 tokens est Express.
-2. **`status: "incomplete"`** — facturé ou non ? Fréquent quand un outil plafonne
-   `max_output_tokens`.
-3. **`web_search.num_requests`** — ce n'est pas un compte de tokens ; facturé à part ?
+   Toujours ouverte — aucune requête construite pile sur cette limite pendant la session de mesure.
+
+**Résolues par mesure (Étape 5bis, second passage)** :
+
+- **`status: "incomplete"`** — débité comme un succès (décision actée dès le §1, pas remise en
+  cause par la mesure), voir la détection ci-dessus.
+- **`web_search.num_requests`** — pas un supplément forfaitaire séparé : une vraie recherche web
+  déclenchée sur `/v1/responses` a fait passer `web_search.num_requests` de `0` à `1`, mais le
+  coût réel de cette recherche (le contenu des résultats injecté dans le contexte) se voit déjà
+  dans `usage.total_tokens` (8 432 tokens d'entrée sur cette requête, contre 62 sur un appel
+  d'outil classique sans recherche) — donc déjà couvert par la facturation au tier existante,
+  sans ligne de facturation séparée à ajouter.
 
 ### 8.1ter Disponibilité des modèles
 
@@ -811,10 +881,12 @@ Inchangé.
 Émis depuis SvelteKit : `credit_purchase.initiated`, `support_ticket.created`, `support_message.created` (côté utilisateur). Consommés côté service d'ingestion par des functions dédiées : synchronisation d'usage, confirmation d'achat, notification Telegram, alerte de solde bas.
 
 ### 8.4 Service d'ingestion (ElysiaJS + Bun)
-- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron).
-- **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale.
+- `serve()` Inngest, toutes les functions : `sync-usage-events`, `send-purchase-confirmation`, `check-low-balance-and-notify`, `notify-support-telegram`, `check-provider-health` (cron, §8.1ter), `reconcile-spend-logs` (cron), `check-provider-catalogue` (cron, ci-dessous).
+- **Réception de l'usage : push, plus réconciliation.** Le callback de succès de LiteLLM POST vers ce service pour la latence ; `reconcile-spend-logs` relit périodiquement les spend logs de la base LiteLLM — celle qui lui est propre (§2) — pour rattraper ce qu'un POST perdu aurait laissé filer. Sans ce second chemin, une indisponibilité de l'ingestion se traduit par de l'inférence servie gratuitement que rien ne signale. **Mesuré (Étape 5bis, second passage)** : la colonne `request_id` de `LiteLLM_SpendLogs` porte l'id de la réponse amont, pas notre identifiant — la clé de diff correcte est `metadata->>'litellm_call_id'` (jsonb), confirmée identique à ce que le callback reçoit sur des requêtes réelles.
 - Webhook DodoPayments, intégration LiteLLM (usage), contrôle de disponibilité du fournisseur (§8.1ter — **pas** le `/health` de LiteLLM, qui coûte une requête d'inférence par modèle).
-- Seul service à écrire `usage_events`, `credit_purchases`, `provider_health_checks`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
+- Seul service à écrire `usage_events`, `credit_purchases`, `provider_health_checks`, `provider_model_snapshots`, et à décrémenter `user_billing.balance` sur usage. **C'est lui qui applique la grille de tranches** (§8.1bis) : il reçoit des compteurs de tokens, jamais un montant. Les ajustements admin (`credit_adjustments` + incrément du solde) restent côté SvelteKit, voir l'exception du §5.
+
+**`check-provider-catalogue`** (cron `0 0 */3 * *`, `retries: 2`) — `GET {PROVIDER_API_BASE}/models` (l'endpoint du fournisseur lui-même, mesuré à l'Étape 5bis : pas celui de LiteLLM, qui ne reflète que `config.yaml`), filtré aux entrées dont `capabilities` contient `responses` (les modèles texte que ce document vend — pas les entrées image/vidéo/tts/stt/embedding que le même endpoint liste aussi). Écrit une ligne dans `provider_model_snapshots` à chaque exécution ; si l'ensemble d'ids diffère de la ligne précédente (un modèle apparu ou disparu), alerte Telegram nommant précisément le diff — jamais le catalogue entier, pour ne pas noyer un ajout dans une liste de quinze entrées. Gratuit : aucune inférence, un seul `GET`. Ne touche jamais `models.family`/`api_surfaces` — un modèle réellement nouveau reste une décision humaine (ajouter la ligne, choisir sa famille, rédiger sa fiche), cette function ne fait que le signaler.
 
 ### 8.5 Stockage objet (R2) — uploads support
 
@@ -992,7 +1064,28 @@ Hors Vite, donc `z.object({...}).parse(Bun.env)` au démarrage, avec le même pr
 >
 > ⚠️ **`node build` ne lit pas `.env`** — c'est Vite qui le faisait en développement. Toutes les variables du §11 doivent être fournies par l'unité systemd ou le conteneur. Une absence n'est pas silencieuse (les schémas Zod du §11 arrêtent le démarrage), mais elle arrête le service, pas une requête.
 
-- **Configuration LiteLLM** : image officielle **à version épinglée exactement**, surmontée d'un `Dockerfile` de trois lignes ajoutant un driver Postgres. Exposer les trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclarer chaque modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), monter les deux hooks Python depuis `litellm-proxy/`. **Provisionner une base Postgres dédiée** à LiteLLM, distincte de celle que gouverne drizzle-kit (§2). `/health` n'est pas utilisé et ne doit pas l'être (§8.1ter) ; seuls `/health/readiness` et `/health/liveliness`, gratuits, servent à surveiller le proxy.
+- **Configuration LiteLLM** : image officielle **à version et digest épinglés** —
+  `ghcr.io/berriai/litellm:v1.102.0@sha256:32cfd7a427f6470033b4dcc9e75dfbea2aa32dbc298b0b511a40e962ce818362`
+  (résolu et construit avec succès pendant l'Étape 5bis ; `docker manifest inspect` en
+  produit un nouveau si la version bouge). ⚠️ Au moment de ce pin, l'image et le tag git
+  `v1.102.0` existaient sans note de release GitHub associée — les tags rc/dev de BerriAI
+  précèdent régulièrement la publication finale de quelques jours. 1 488 commits d'écart avec
+  `v1.101.0`, et tout ce dont dépendent les hooks (les trois `call_type`, le contrat
+  d'exception d'`async_pre_call_hook`, les champs de `StandardLoggingPayload`,
+  `original_response` toujours hors de `redact_messages.py`) re-vérifié inchangé contre cette
+  image avant le pin — et rejoué en direct (`curl`) après. ⚠️ **Le tag `main-vX.Y.Z` du format historique
+  n'existe plus sur ghcr.io** — seule la forme `vX.Y.Z` d'une release est publiée. Le
+  `Dockerfile` (`litellm-proxy/Dockerfile`) ajoute `asyncpg` via une image `uv` elle-même
+  épinglée tag+digest, montée uniquement pour son binaire (`--mount=from=…,source=/uv`, donc
+  hors de l'image finale) — mesuré sur l'image de base : Wolfi, Python 3.13, un venv à
+  `/app/.venv` déjà en tête de `PATH`, `psycopg` présent en transitif mais sans
+  `psycopg_pool`, ce qui motive `asyncpg` plutôt que de dépendre de ce transitif. Expose les
+  trois surfaces (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`), déclare chaque
+  modèle avec son `model_name` client et son `litellm_params.model` amont (§8.1), monte les
+  deux hooks Python depuis `litellm-proxy/`. **Provisionner une base Postgres dédiée** à
+  LiteLLM, distincte de celle que gouverne drizzle-kit (§2). `/health` n'est pas utilisé et ne
+  doit pas l'être (§8.1ter) ; seuls `/health/readiness` et `/health/liveliness`, gratuits,
+  servent à surveiller le proxy.
 - **Infrastructure** : VPS auto-géré (pas de plateforme managée). Recommandation : orchestrer les services (SvelteKit, service d'ingestion, Postgres, LiteLLM) via `docker-compose`, avec un reverse proxy gérant le TLS automatique (Caddy est un bon choix pour sa simplicité de configuration) devant `api.teggrouter.com` et le domaine principal.
 - Une seule instance SvelteKit — les migrations tournent dans le hook `init` de `hooks.server.ts` (une fois au démarrage, pas par requête), via **`runMigrations()` exporté par `@teggrouter/db`**. La fonction vit dans le paquet et non dans l'app : `packages/db` garde son propre `node_modules`, donc un `migrate()` importé depuis `apps/web` est une *autre classe* et TypeScript le refuse à juste titre.
 - **Image Docker** : les fichiers de migration sont lus sur disque au runtime et ne sont pas embarqués par `vite build`. L'image doit copier `packages/db/migrations` en plus de la sortie de build.

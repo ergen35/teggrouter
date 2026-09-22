@@ -1,0 +1,91 @@
+# Development infrastructure only. `apps/web` and `apps/ingestion` run natively under Bun
+# (`bun run dev`) to keep HMR, `--watch` and the Playwright suite on their usual ports — see
+# docs/local-dev.md. Every published port is bound to 127.0.0.1: this stack is for a
+# developer's own machine, never for anything reachable from outside it.
+#
+# Secrets come from .env.litellm (gitignored — see .env.litellm.example). Compose reads it
+# automatically because it shares this file's directory and the default name docker compose
+# looks for is `.env`; this one is named explicitly and loaded via `env_file:` below instead,
+# so the plain `.env` files apps/web and apps/ingestion read for their own Bun processes are
+# never confused with this one.
+name: teggrouter-dev
+
+services:
+  postgres:
+    image: postgres:18.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: teggrouter
+      POSTGRES_PASSWORD: teggrouter
+      POSTGRES_DB: teggrouter
+    ports:
+      # Host port 15432, not 5432: a developer's machine commonly already runs a Postgres on
+      # the default port for another project. Containers still reach this one at
+      # `postgres:5432` — only the host-side mapping moved.
+      - '127.0.0.1:15432:5432'
+    volumes:
+      # 18.x moved PGDATA into a versioned subdirectory of the mount point — mounting the
+      # parent (not .../data) is what makes this survive a minor-version image bump.
+      - pgdata:/var/lib/postgresql
+      - ./docker/dev-postgres-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U teggrouter -d teggrouter']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  litellm:
+    build:
+      context: ./litellm-proxy
+    restart: unless-stopped
+    env_file: .env.litellm
+    environment:
+      APP_DATABASE_URL: postgresql://teggrouter:teggrouter@postgres:5432/teggrouter
+      LITELLM_PROXY_DATABASE_URL: postgresql://teggrouter:teggrouter@postgres:5432/litellm
+      INGESTION_BASE_URL: http://host.docker.internal:3001
+    ports:
+      - '127.0.0.1:4000:4000'
+    extra_hosts:
+      # Lets the container reach apps/ingestion running natively on the host (Linux needs
+      # this explicitly; Docker Desktop on macOS/Windows provides it without help).
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - ./litellm-proxy/measure:/measure
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # The Wolfi runtime has neither curl nor a guaranteed wget — the venv's own Python
+      # (already on PATH) is what's actually there.
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request as u; u.urlopen('http://localhost:4000/health/liveliness', timeout=3)"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      # First boot runs `prisma migrate deploy` against a fresh database.
+      start_period: 120s
+
+  inngest:
+    image: inngest/inngest:v1.45.1
+    restart: unless-stopped
+    command:
+      [
+        'inngest',
+        'dev',
+        '-u',
+        'http://host.docker.internal:3001/api/inngest',
+        '--no-discovery'
+      ]
+    ports:
+      - '127.0.0.1:8288:8288'
+      - '127.0.0.1:8289:8289'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+
+volumes:
+  pgdata:

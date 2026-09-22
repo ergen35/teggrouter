@@ -1,9 +1,15 @@
 node_modules
+__pycache__
 
 # environment
 .env
 .env.*
 !.env.example
+!.env.litellm.example
+
+# litellm-proxy: measurement dumps carry unredacted prompts (see litellm-proxy/README.md)
+litellm-proxy/measure/*
+!litellm-proxy/measure/.gitkeep
 
 # Claude Code: per-developer permission grants, not a project setting.
 .claude/settings.local.json

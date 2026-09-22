@@ -50,8 +50,13 @@ type CatalogueEntry = {
 };
 
 /**
- * The five families of §1, one model each. `litellm_model_name` is the slug: §8.1 settles
- * that the slug, the client-facing model name and the upstream code are the same string.
+ * The models the provider's own `GET {PROVIDER_API_BASE}/models` reported as real codes
+ * (§8.1, measured against the pinned proxy — see the Étape 5bis measurement log). Only two
+ * of the five families `MODEL_FAMILIES` allows are actually served today; `qwen`, `deepseek`
+ * and `glm` stay valid in the type (a CHECK constraint, not a Postgres enum — adding a model
+ * there later costs nothing) but are seeded with nothing until a model in one exists.
+ * `litellm_model_name` is the slug: §8.1 settles that the slug, the client-facing model name
+ * and the upstream code are the same string.
  *
  * `pricing_note` deliberately carries **no number**. Every model is priced by the same tier
  * grid, so a note quoting an amount would go stale at the first repricing and would sit
@@ -60,11 +65,11 @@ type CatalogueEntry = {
 const CATALOGUE: CatalogueEntry[] = [
 	{ slug: 'claude-opus-5', name: 'Claude Opus 5', provider: 'Anthropic', family: 'claude', ctx: 200_000, order: 10 },
 	{ slug: 'claude-sonnet-5', name: 'Claude Sonnet 5', provider: 'Anthropic', family: 'claude', ctx: 200_000, order: 20 },
-	{ slug: 'gpt-5-6-terra', name: 'GPT-5.6 Terra', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 30 },
-	{ slug: 'gpt-5-6-mini', name: 'GPT-5.6 Mini', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 40 },
-	{ slug: 'deepseek-v4', name: 'DeepSeek V4', provider: 'DeepSeek', family: 'deepseek', ctx: 128_000, order: 50 },
-	{ slug: 'qwen-3-max', name: 'Qwen 3 Max', provider: 'Alibaba', family: 'qwen', ctx: 256_000, order: 60 },
-	{ slug: 'glm-5', name: 'GLM 5', provider: 'Zhipu AI', family: 'glm', ctx: 128_000, order: 70 }
+	{ slug: 'claude-fable-5-1', name: 'Claude Fable 5.1', provider: 'Anthropic', family: 'claude', ctx: 200_000, order: 30 },
+	{ slug: 'gpt-6-astra', name: 'GPT 6 Astra', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 40 },
+	{ slug: 'gpt-5.6-terra', name: 'GPT 5.6 Terra', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 50 },
+	{ slug: 'gpt-5.6-luna', name: 'GPT 5.6 Luna', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 60 },
+	{ slug: 'gpt-5.6-sol', name: 'GPT 5.6 Sol', provider: 'OpenAI', family: 'gpt', ctx: 400_000, order: 70 }
 ];
 
 const PRICING_NOTE =
