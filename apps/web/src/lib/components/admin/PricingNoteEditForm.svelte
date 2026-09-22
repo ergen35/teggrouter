@@ -25,9 +25,10 @@
 		"Pricing for this model has not been published yet." when it is null.
 	-->
 	<p class="hint" id="pricing-note-help">
-		teggrouter publishes no rate per dollar — the three packs are the whole price list — so this one
-		line is the only price statement this model carries. It shows in the models table and on the
-		model's Pricing tab. Say what a request costs in credits, and say where the figure comes from.
+		Every model bills on the same tier grid, published on <code>/pricing</code> — this note is not a rate,
+		it is context: what this model tends to cost in practice, a quirk worth flagging, or nothing at all
+		if the grid already says everything that matters. It shows in the models table and on the model's
+		Pricing tab.
 	</p>
 
 	<textarea

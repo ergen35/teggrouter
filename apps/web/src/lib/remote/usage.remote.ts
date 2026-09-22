@@ -34,7 +34,7 @@ export type UsageSummary = {
 	credits: string;
 	tokens: number;
 	errors: number;
-	/** Requests the provider reported no cost for, and which were therefore never debited. */
+	/** Requests with no computed cost: each either failed, or its tier could not be resolved. */
 	unbilled: number;
 	models: number;
 };
@@ -78,8 +78,8 @@ export const getUsage = query(usageFilterSchema, async (filter): Promise<UsageRe
 		db
 			.select({
 				requests: sql<number>`count(*)::int`,
-				// `cost_credits` is NULL until the provider reports one (§8.1bis); a NULL
-				// contributes nothing to the total because it was never charged.
+				// `cost_credits` is NULL when a request failed or its tier could not be resolved
+				// (§8.1bis); a NULL contributes nothing to the total because it was never charged.
 				credits: sql<string>`coalesce(sum(${usageEvents.costCredits}), 0)::text`,
 				tokens: sql<number>`coalesce(sum(${usageEvents.totalTokens}), 0)::int`,
 				errors: sql<number>`count(*) filter (where ${usageEvents.status} <> 'success')::int`,

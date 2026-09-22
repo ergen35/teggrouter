@@ -4,7 +4,19 @@ import { API_BASE_URL } from '$app/env/public';
 import { z } from 'zod';
 // Operators come from the package, not from `drizzle-orm`: two copies exist and their types
 // do not accept each other's columns.
-import { and, asc, eq, gte, models, modelDocs, modelHealthChecks, sql, user } from '@teggrouter/db';
+import {
+	and,
+	asc,
+	eq,
+	gte,
+	inArray,
+	models,
+	modelDocs,
+	sql,
+	usageEvents,
+	user
+} from '@teggrouter/db';
+import { API_SURFACES, BILLED_STATUSES, MODEL_FAMILIES } from '@teggrouter/shared';
 import { db } from '#lib/server/db';
 import { requireAdminActor, requireStaffActor } from '#lib/server/admin-guards';
 import { renderModelDoc } from '#lib/server/content/render-model-doc';
@@ -134,6 +146,8 @@ export type AdminModelRow = {
 	contextLength: number | null;
 	sortOrder: number;
 	isActive: boolean;
+	/** Working right now, set by hand — distinct from `isActive` (§7.3, schema/models.ts). */
+	isAvailable: boolean;
 	/** Whether a `model_docs` row exists — an undescribed model is an editorial gap. */
 	hasDoc: boolean;
 	/** Availability over the last 30 days, or null when nothing has been sampled. */
@@ -149,6 +163,9 @@ export type ModelEditorState = {
 	contextLength: number | null;
 	docUrl: string | null;
 	isActive: boolean;
+	isAvailable: boolean;
+	family: string;
+	apiSurfaces: string[];
 	sortOrder: number;
 	pricingNote: string | null;
 	referenceDocs: { links: ReferenceLink[]; unreadable: string | null };
@@ -166,9 +183,9 @@ export type ModelEditorState = {
 /**
  * The catalogue as staff sees it: every model, including the ones the public list hides.
  *
- * Readable by a moderator (§6.2). The availability figure is aggregated in SQL for the same
- * reason `listModels` does it — at one sample per five minutes per model, `model_health_checks`
- * is the fastest-growing table after `usage_events`.
+ * Readable by a moderator (§6.2). The availability figure is aggregated from `usage_events` —
+ * the same window and the same `BILLED_STATUSES` definition of "answered" that the public
+ * catalogue uses (§8.1ter), so the two screens cannot report one ratio two ways.
  */
 export const listAdminModels = query(async (): Promise<AdminModelRow[]> => {
 	requireStaffActor();
@@ -182,29 +199,27 @@ export const listAdminModels = query(async (): Promise<AdminModelRow[]> => {
 			contextLength: models.contextLength,
 			sortOrder: models.sortOrder,
 			isActive: models.isActive,
+			isAvailable: models.isAvailable,
 			hasDoc: sql<boolean>`${modelDocs.modelSlug} is not null`,
-			samples: sql<number>`count(${modelHealthChecks.id})::int`,
-			available: sql<number>`count(*) filter (where ${modelHealthChecks.isAvailable})::int`
+			samples: sql<number>`count(${usageEvents.id})::int`,
+			answered: sql<number>`count(*) filter (where ${inArray(usageEvents.status, BILLED_STATUSES)})::int`
 		})
 		.from(models)
-		// 1:1 on the primary key, so it cannot fan the health-check aggregate out.
+		// 1:1 on the primary key, so it cannot fan the usage-events aggregate out.
 		.leftJoin(modelDocs, eq(modelDocs.modelSlug, models.slug))
 		.leftJoin(
-			modelHealthChecks,
-			and(
-				eq(modelHealthChecks.modelSlug, models.slug),
-				gte(modelHealthChecks.checkedAt, windowStart())
-			)
+			usageEvents,
+			and(eq(usageEvents.model, models.litellmModelName), gte(usageEvents.createdAt, windowStart()))
 		)
 		// No `isActive` filter: the models the public list hides are the point of this screen.
 		.groupBy(models.slug, modelDocs.modelSlug)
 		.orderBy(asc(models.sortOrder), asc(models.slug));
 
-	return rows.map(({ samples, available, ...model }) => ({
+	return rows.map(({ samples, answered, ...model }) => ({
 		...model,
 		// Null rather than 100% when nothing was measured: an unmeasured model is not a perfect
 		// one, and the public catalogue draws the same distinction.
-		uptime: samples > 0 ? available / samples : null,
+		uptime: samples > 0 ? answered / samples : null,
 		samples
 	}));
 });
@@ -222,6 +237,9 @@ export const getModelEditor = query(slugSchema, async (slug): Promise<ModelEdito
 			contextLength: models.contextLength,
 			docUrl: models.docUrl,
 			isActive: models.isActive,
+			isAvailable: models.isAvailable,
+			family: models.family,
+			apiSurfaces: models.apiSurfaces,
 			sortOrder: models.sortOrder,
 			pricingNote: models.pricingNote,
 			referenceDocs: models.referenceDocs
@@ -295,6 +313,84 @@ export const setModelActive = form(
 		void listAdminModels().refresh();
 
 		return { slug, isActive };
+	}
+);
+
+/**
+ * Marks a model working or down, by hand, from the back office.
+ *
+ * Distinct from `setModelActive` and never confused with it (§7.3): this does not touch the
+ * public catalogue or the proxy configuration. It exists so an admin can flag a known outage
+ * before automated monitoring notices, and clear it once the provider recovers.
+ *
+ * Rendered per row through `setModelAvailable.for(slug)`, same reasoning as `setModelActive`.
+ */
+export const setModelAvailable = form(
+	z.object({ slug: slugSchema, intent: z.enum(['mark_available', 'mark_unavailable']) }),
+	async ({ slug, intent }) => {
+		requireAdminActor();
+
+		const isAvailable = intent === 'mark_available';
+
+		const [updated] = await db
+			.update(models)
+			.set({ isAvailable, updatedAt: new Date() })
+			.where(eq(models.slug, slug))
+			.returning({ slug: models.slug });
+
+		if (!updated) error(404, 'No such model');
+
+		void listAdminModels().refresh();
+
+		return { slug, isAvailable };
+	}
+);
+
+const modelFamilySchema = z.enum(MODEL_FAMILIES);
+const apiSurfaceSchema = z.enum(API_SURFACES);
+
+/**
+ * Unchecked checkboxes are simply absent from `FormData` (§9), so a family with every surface
+ * unchecked arrives as `undefined` rather than `[]` — defaulted here so the `min(1)` below has
+ * something to reject instead of throwing on a missing field.
+ */
+const apiSurfacesInput = z
+	.array(apiSurfaceSchema)
+	.optional()
+	.transform((value) => value ?? [])
+	.pipe(
+		z
+			.array(apiSurfaceSchema)
+			.min(
+				1,
+				'At least one surface has to stay checked — a model reachable on none of them is unreachable, not merely mistranslated.'
+			)
+	);
+
+/**
+ * Which family a model belongs to, and which of the three proxy surfaces answer for it.
+ *
+ * Both are read by `ModelIntegrationTab` (which surface is "native" for the family) and by the
+ * public `/models` family filter — neither is cosmetic, both are what a caller's request
+ * actually depends on.
+ */
+export const saveModelSurfaces = form(
+	z.object({ slug: slugSchema, family: modelFamilySchema, apiSurfaces: apiSurfacesInput }),
+	async ({ slug, family, apiSurfaces }) => {
+		requireAdminActor();
+
+		const [updated] = await db
+			.update(models)
+			.set({ family, apiSurfaces, updatedAt: new Date() })
+			.where(eq(models.slug, slug))
+			.returning({ slug: models.slug });
+
+		if (!updated) error(404, 'No such model');
+
+		void getModelEditor(slug).refresh();
+		void listAdminModels().refresh();
+
+		return { ok: true } as const;
 	}
 );
 

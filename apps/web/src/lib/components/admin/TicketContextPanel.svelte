@@ -69,13 +69,14 @@
 
 		{#if context.usage.unbilled > 0}
 			<!--
-				§8.1bis: a request is debited only when the provider reports a cost, and today
-				none of them do. Saying so is the difference between a small total and a total
-				that implies the meter works.
+				§8.1bis: `cost_credits` is null when a request failed or its tier could not be
+				resolved. Saying so is the difference between a small total and a total that
+				implies the meter is not working.
 			-->
 			<p class="quiet">
-				{context.usage.unbilled} of those requests arrived without a cost from the provider and
-				{context.usage.unbilled === 1 ? 'was' : 'were'} not charged.
+				{context.usage.unbilled} of those requests carried no cost and
+				{context.usage.unbilled === 1 ? 'was' : 'were'} not charged — each either failed, or its tier
+				could not be resolved.
 			</p>
 		{/if}
 

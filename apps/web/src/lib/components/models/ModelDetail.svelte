@@ -4,7 +4,9 @@
 	import ModelUptimeTab from '#lib/components/models/ModelUptimeTab.svelte';
 	import ModelPerformanceTab from '#lib/components/models/ModelPerformanceTab.svelte';
 	import ModelIntegrationTab from '#lib/components/models/ModelIntegrationTab.svelte';
+	import Badge from '#lib/components/ui/Badge.svelte';
 	import { getModel, getModelPerformance, getModelUptime } from '#lib/remote/models.remote';
+	import { getSaleGrid } from '#lib/remote/pricing.remote';
 
 	type Props = { slug: string };
 
@@ -13,6 +15,10 @@
 	const data = $derived(await getModel(slug));
 	const model = $derived(data.model);
 	const doc = $derived(data.doc);
+	// Fetched at the top level, not inside the Pricing snippet: this page awaits directly with
+	// no `pending` boundary (§9 — a public, indexable route), so the grid arrives in the same
+	// first response as the model itself rather than as a client-only gap in the tab content.
+	const grid = $derived(await getSaleGrid());
 </script>
 
 <svelte:head>
@@ -28,10 +34,20 @@
 
 	<header>
 		<h1>{model.displayName}</h1>
-		<p class="provider">{model.provider}</p>
+		<p class="provider">
+			{model.provider}
+			{#if !model.isAvailable}
+				<Badge tone="danger">Unavailable</Badge>
+			{/if}
+		</p>
 		{#if model.contextLength}
 			<p class="context">
 				{(model.contextLength / 1000).toLocaleString('en-US')}K token context
+			</p>
+		{/if}
+		{#if !model.isAvailable}
+			<p class="unavailable">
+				Marked down by staff — requests to this model are likely to fail right now.
 			</p>
 		{/if}
 	</header>
@@ -48,7 +64,11 @@
 	{/if}
 
 	{#snippet pricing()}
-		<ModelPricingTab pricingNote={model.pricingNote} docUrl={model.docUrl} />
+		<ModelPricingTab
+			pricingNote={model.pricingNote}
+			docUrl={model.docUrl}
+			saleTiers={grid.saleTiers}
+		/>
 	{/snippet}
 
 	{#snippet uptime()}
@@ -64,7 +84,12 @@
 	{/snippet}
 
 	{#snippet integration()}
-		<ModelIntegrationTab slug={model.slug} notes={model.codingToolIntegrationNotes} />
+		<ModelIntegrationTab
+			slug={model.slug}
+			family={model.family}
+			apiSurfaces={model.apiSurfaces}
+			notes={model.codingToolIntegrationNotes}
+		/>
 	{/snippet}
 
 	<Tabs
@@ -100,6 +125,9 @@
 	}
 
 	.provider {
+		display: flex;
+		align-items: center;
+		gap: var(--space-2);
 		margin: var(--space-2) 0 0;
 		color: var(--muted);
 	}
@@ -109,6 +137,12 @@
 		font-family: var(--font-mono);
 		font-size: var(--text-sm);
 		color: var(--muted);
+	}
+
+	.unavailable {
+		margin: var(--space-2) 0 0;
+		color: var(--danger);
+		font-size: var(--text-sm);
 	}
 
 	.doc {

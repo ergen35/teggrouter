@@ -12,8 +12,12 @@
 
 <LegalPage title="Privacy policy and legal notice" updated="17 September 2026">
 	<p>
-		<strong>Your prompts and the responses to them are never used to train models.</strong> Not ours,
-		not anyone else's. There is no opt-out to find because there is nothing to opt out of.
+		<strong
+			>We do not store your prompts or the responses to them, anywhere, and we never train on them.</strong
+		> There is no database row, no log line, no object storage bucket holding what you sent or what came
+		back — nothing here to opt out of, because nothing here is written. Running a request still means
+		sending your prompt to whoever serves that model, which is the service itself; what that provider
+		does with it on their own side is covered by their own policy, not this one.
 	</p>
 
 	<h2>What we store</h2>
@@ -28,20 +32,18 @@
 		</li>
 		<li>
 			<strong>Your usage.</strong> One record per request: which model, how many tokens, how long it took,
-			whether it succeeded. No prompt content in this record.
+			whether it succeeded, and what it cost. No prompt or response content — that record does not exist,
+			described above.
 		</li>
-		<li>
-			<strong>Prompt and response content</strong>, in separate object storage, keyed by request
-			identifier. See the retention section below.
-		</li>
-		<li><strong>Support tickets</strong> and anything you attach to them.</li>
+		<li><strong>Support tickets</strong> and anything you attach to them, because you chose to.</li>
 	</ul>
 
 	<h2>How long we keep it</h2>
 	<p>
-		<strong>Prompts and responses are deleted after 90 days</strong>, automatically, by a storage
-		lifecycle rule rather than by someone remembering to run a script. We keep them that long for
-		one purpose: investigating a reported abuse or a support case you have raised.
+		There is no prompt or response content to have a retention window: nothing is written, so there
+		is nothing to delete on a schedule. A reported abuse or a support case is investigated from the
+		usage record above — model, tokens, timing, status — and from whatever the reporter supplies,
+		never from content we held onto for that purpose.
 	</p>
 	<p>
 		Account, billing and usage records are kept while the account exists, and billing records are

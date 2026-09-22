@@ -6,13 +6,13 @@
 
 {#if samples === 0}
 	<p class="empty">
-		No timings yet. These come from the availability probe, so they appear once the health check has
-		run a few times.
+		No timings yet. These come from real requests to this model, so they appear once someone has
+		actually called it.
 	</p>
 {:else}
 	<p class="note">
-		Measured on the availability probe, not on your own requests — a short prompt with a small
-		response. Real latency depends on how much you send.
+		Measured on real requests over the last 30 days, not a synthetic probe — which is also why it
+		moves with what people actually send.
 	</p>
 
 	<dl>

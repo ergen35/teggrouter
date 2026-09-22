@@ -23,13 +23,13 @@
 
 {#if measured.length === 0}
 	<p class="empty">
-		No availability has been recorded for this model yet. The strip fills in as the health check
-		runs.
+		No requests have reached this model yet. This is measured from real traffic, not a synthetic
+		probe, so the strip fills in as it gets used.
 	</p>
 {:else}
 	<!-- The one sentence the strip proves, above the strip. -->
 	<p class="summary">
-		Available <strong>{((overall ?? 0) * 100).toFixed(2)}%</strong> of the time over the last
+		Answered <strong>{((overall ?? 0) * 100).toFixed(2)}%</strong> of real requests over the last
 		{measured.length} days.
 	</p>
 

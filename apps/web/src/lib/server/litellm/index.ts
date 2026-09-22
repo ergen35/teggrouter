@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 export type CreatedKey = {
@@ -24,6 +24,18 @@ export type KeyDriver = {
  * response field cannot leave us holding a key we can no longer revoke.
  */
 const mintKeyId = () => `tr_${randomUUID()}`;
+
+/**
+ * The secret itself, minted here rather than left to LiteLLM's own generator.
+ *
+ * Measured against `ghcr.io/berriai/litellm:v1.102.0` (§12): `/key/generate` accepts a
+ * caller-supplied `key` and returns it unchanged, gated only by `disable_custom_api_keys`
+ * (off by default) and a minimum length — `sk-tgr_` plus 32 hex characters clears both by a
+ * wide margin. `sk-` satisfies tools that validate the prefix before ever calling the API —
+ * several assume an OpenAI-shaped key — and `tgr_` marks the origin in a log or a password
+ * manager.
+ */
+const mintSecret = () => `sk-tgr_${randomBytes(16).toString('hex')}`;
 
 /** Only the secret is read from the response, and that field has never moved. */
 const generateResponse = z.object({ key: z.string().min(1) });
@@ -53,7 +65,9 @@ function litellmDriver(baseURL: string, adminKey: string): KeyDriver {
 
 		async createKey({ userId, label }) {
 			const litellmKeyId = mintKeyId();
+			const secret = mintSecret();
 			const payload = await call('/key/generate', {
+				key: secret,
 				key_alias: litellmKeyId,
 				user_id: userId,
 				metadata: { label }
@@ -61,9 +75,15 @@ function litellmDriver(baseURL: string, adminKey: string): KeyDriver {
 
 			// Parsed rather than cast: a shape we do not recognise means we would store a key id
 			// for a key whose secret we never showed, which is an account the user cannot use
-			// and we cannot revoke.
+			// and we cannot revoke. Measured to echo the key unchanged; asserted rather than
+			// trusted, because showing the user a secret that is not the one LiteLLM actually
+			// accepted would be a key that looks valid and never authenticates.
 			const { key } = generateResponse.parse(payload);
-			return { litellmKeyId, secret: key };
+			if (key !== secret) {
+				throw new Error('LiteLLM /key/generate returned a different key than the one supplied');
+			}
+
+			return { litellmKeyId, secret };
 		},
 
 		async revokeKey(litellmKeyId) {

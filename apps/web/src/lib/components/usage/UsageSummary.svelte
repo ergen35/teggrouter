@@ -33,18 +33,19 @@
 		{#if summary.errors > 0}
 			<li>
 				{number(summary.errors)} request{summary.errors === 1 ? '' : 's'} failed or timed out. A failed
-				request still appears below, and is charged only if the provider reported a cost for it.
+				request still appears below, and carries no cost — nothing was billed for it.
 			</li>
 		{/if}
 		{#if summary.unbilled > 0}
 			<!--
-				Stated rather than hidden: this is the §8.1bis case, where the provider returned no
-				cost and the request was therefore never debited. A user comparing their balance
-				against this page needs to know why the two differ.
+				Stated rather than hidden: `cost_credits` is null when a request failed, or when its
+				tier could not be resolved and was left for review rather than guessed (§8.1bis). A
+				user comparing their balance against this page needs to know why the two differ.
 			-->
 			<li>
-				{number(summary.unbilled)} request{summary.unbilled === 1 ? '' : 's'} arrived without a cost from
-				the provider and were not charged.
+				{number(summary.unbilled)} request{summary.unbilled === 1 ? '' : 's'} carried no cost and
+				{summary.unbilled === 1 ? 'was' : 'were'} not charged — each either failed, or its tier could
+				not be resolved.
 			</li>
 		{/if}
 	</ul>

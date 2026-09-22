@@ -195,11 +195,12 @@
 		</p>
 		{#if usage.unbilled > 0}
 			<!--
-				The §8.1bis case, in the same words the user's own usage page uses: the provider
-				returned no cost, so the request was never debited.
+				The §8.1bis case, in the same words the user's own usage page uses: `cost_credits`
+				is null when a request failed or its tier could not be resolved.
 			-->
 			<p class="summary">
-				{usage.unbilled} of them arrived without a cost from the provider and were not charged.
+				{usage.unbilled} of them carried no cost and were not charged — each either failed, or its tier
+				could not be resolved.
 			</p>
 		{/if}
 
