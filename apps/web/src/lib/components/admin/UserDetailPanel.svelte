@@ -8,7 +8,7 @@
 	import { toasts } from '#lib/components/ui/toasts.svelte';
 	import CreditAdjustmentForm from '#lib/components/admin/CreditAdjustmentForm.svelte';
 	import ExportUserDataButton from '#lib/components/admin/ExportUserDataButton.svelte';
-	import { formatUsd } from '#lib/config/packs';
+	import { formatUsd } from '@teggrouter/shared';
 	import { formatCreditDelta, formatCredits } from '#lib/utils/credits';
 	import { formatDate, formatDateTime } from '#lib/utils/dates';
 	import { banUser, unbanUser, type UserDetail } from '#lib/remote/admin-users.remote';

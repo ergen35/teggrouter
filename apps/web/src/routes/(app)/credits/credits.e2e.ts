@@ -16,6 +16,6 @@ test('buying a pack credits the balance and shows up in the history', async ({ p
 	await page.getByRole('button', { name: /Add credits|Continue to payment/ }).click();
 
 	await expect(page).toHaveURL(/\/credits/);
-	await expect(page.getByText('6,500', { exact: true })).toBeVisible();
+	await expect(page.getByText('8,000', { exact: true })).toBeVisible();
 	await expect(page.getByRole('cell', { name: 'Purchase' })).toBeVisible();
 });

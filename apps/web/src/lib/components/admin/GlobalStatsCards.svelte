@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { formatUsd } from '#lib/config/packs';
+	import { formatUsd } from '@teggrouter/shared';
 	import { formatCredits } from '#lib/utils/credits';
 	import type { PlatformTotals } from '#lib/remote/admin-metrics.remote';
 

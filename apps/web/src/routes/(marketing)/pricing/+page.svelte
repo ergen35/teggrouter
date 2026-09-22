@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Button from '#lib/components/ui/Button.svelte';
 	import Table from '#lib/components/ui/Table.svelte';
-	import { packs, formatUsd } from '#lib/config/packs';
+	import { packs, formatUsd } from '@teggrouter/shared';
 
 	const perDollar = (credits: number, cents: number) => Math.round(credits / (cents / 100));
 </script>

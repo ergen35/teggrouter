@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Badge from '#lib/components/ui/Badge.svelte';
 	import Table from '#lib/components/ui/Table.svelte';
-	import { formatUsd } from '#lib/config/packs';
+	import { formatUsd } from '@teggrouter/shared';
 	import { formatCredits } from '#lib/utils/credits';
 	import { formatDateTime } from '#lib/utils/dates';
 	import type { PaymentRow } from '#lib/remote/admin-metrics.remote';

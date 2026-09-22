@@ -39,11 +39,15 @@ export default defineConfig({
 		// because Bun links `file:` dependencies as symlinks pointing outside node_modules,
 		// but that inference stops holding once Bun switches the `file:` backend to copies
 		// (oven-sh/bun#40628), and the server would then try to import raw TypeScript.
-		noExternal: ['@teggrouter/db']
+		noExternal: ['@teggrouter/db', '@teggrouter/shared']
 	},
 	server: {
 		fs: {
-			allow: [searchForWorkspaceRoot(process.cwd()), path.resolve(dirname, '../../packages/db')]
+			allow: [
+				searchForWorkspaceRoot(process.cwd()),
+				path.resolve(dirname, '../../packages/db'),
+				path.resolve(dirname, '../../packages/shared')
+			]
 		}
 	},
 	test: {

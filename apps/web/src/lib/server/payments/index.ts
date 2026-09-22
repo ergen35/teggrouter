@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { applySuccessfulPurchase } from '@teggrouter/db';
 import { db } from '#lib/server/db';
-import type { Pack } from '#lib/config/packs';
+import type { Pack } from '@teggrouter/shared';
 
 export type CheckoutRequest = { userId: string; pack: Pack; returnUrl: string };
 

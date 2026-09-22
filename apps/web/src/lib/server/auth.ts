@@ -31,7 +31,7 @@ import {
 	userBilling
 } from '@teggrouter/db';
 import { db } from '#lib/server/db';
-import { emailDriver } from '#lib/server/email';
+import { emailDriver } from '@teggrouter/shared/email';
 import { staffRole } from '#lib/server/guards';
 import { keyDriver } from '#lib/server/litellm';
 import { defaultMailDir, defaultStorageDir } from '#lib/server/paths';
