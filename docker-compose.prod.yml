@@ -92,10 +92,22 @@ services:
       INGESTION_BASE_URL: http://ingestion:3001
     ports:
       - '127.0.0.1:4000:4000'
-    volumes:
-      - ./litellm-proxy/measure:/measure
+    # No `./litellm-proxy/measure:/measure` here, unlike docker-compose.dev.yml: that mount
+    # is the target of MEASURE_DUMP_DIR, which writes every request's raw, unredacted
+    # provider payload — prompts and completions — to the host disk, unrotated and uncapped.
+    # custom_callbacks.py says it "must never be set in an image that is actually serving
+    # traffic", and a mount sitting ready turns that into one uncommented line during an
+    # incident. A measurement session adds `-v` on the day.
     depends_on:
+      # Both, not just its own: the balance hook opens a second pool against APP_DATABASE_URL
+      # on postgres-app and FAILS CLOSED — every unreachable moment is a 503 on every paying
+      # request, plus one Telegram alert per request. ⚠️ This covers a cold `up -d` only:
+      # `docker compose restart` does not re-evaluate `service_healthy` at all (measured), and
+      # a VPS reboot is driven by `restart: unless-stopped`, which dockerd applies in parallel
+      # ignoring depends_on entirely. The hook retries its own pool for those two cases.
       postgres-litellm:
+        condition: service_healthy
+      postgres-app:
         condition: service_healthy
     # A generation already in flight when a redeploy stops this container should get to
     # finish rather than being cut off mid-stream.
@@ -121,6 +133,10 @@ services:
       dockerfile: apps/web/Dockerfile
     restart: unless-stopped
     logging: *default-logging
+    # The image bakes SHUTDOWN_TIMEOUT=30 (seconds, adapter-node's grace period for in-flight
+    # requests). Compose's own default is 10s, so without this Docker SIGKILLs the container
+    # 20 seconds before the adapter has finished doing what that variable asks it to.
+    stop_grace_period: 35s
     # DATABASE_URL comes from this file, pointed at `postgres-app:5432` (see docs/deploy.md) —
     # not overridden here, same reasoning as the litellm service above.
     env_file: apps/web/.env
@@ -132,16 +148,23 @@ services:
       postgres-app:
         condition: service_healthy
     healthcheck:
-      # Any HTTP response, including an error page, is proof the server is listening — and
-      # since `init()` (migrations) runs before the server ever calls `listen()` (§12), a
-      # response at all is proof migrations already succeeded. There is no dedicated /health
-      # route on this service (unlike ingestion) because none is needed for that proof.
+      # `/health` rather than `/`: since `init()` (migrations) runs before the server ever
+      # calls `listen()` (§12), any response at all is proof migrations already succeeded, and
+      # `/` made that proof cost a full SSR render of the marketing homepage every 5 seconds —
+      # 17 280 a day, each one an evlog wide event burying the real traffic. The route exists
+      # so `hooks.server.ts` can exclude it from logging without also blinding us to genuine
+      # homepage visits.
+      #
+      # The x-forwarded-for header is insurance, not decoration: `ADDRESS_HEADER` makes
+      # adapter-node *throw* rather than fall back when it is absent, so the day any code on
+      # this path calls `getClientAddress()` the healthcheck would fail permanently — and
+      # `ingestion` would never start, since it waits on this service being healthy.
       test:
         [
           'CMD',
           'node',
           '-e',
-          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
+          "fetch('http://127.0.0.1:3000/health',{headers:{'x-forwarded-for':'127.0.0.1'}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
         ]
       interval: 5s
       timeout: 3s
@@ -154,6 +177,10 @@ services:
       dockerfile: apps/ingestion/Dockerfile
     restart: unless-stopped
     logging: *default-logging
+    # Enough for the SIGTERM handler to stop the server, let an in-flight DodoPayments webhook
+    # or /litellm/usage POST finish, close the LiteLLM pool (5s budget) and flush the log
+    # drain. Compose's 10s default left no room for the webhook.
+    stop_grace_period: 15s
     # DATABASE_URL and LITELLM_DATABASE_URL come from this file, pointed at `postgres-app:5432`
     # and `postgres-litellm:5432` respectively (see docs/deploy.md).
     env_file: apps/ingestion/.env
@@ -203,6 +230,20 @@ services:
     # Self-hosted, not `inngest dev`: `inngest dev`'s queue is in-memory and would lose every
     # run in flight on a restart (a redeploy, a crash) — Valkey backs the real queue, SQLite
     # keeps run history so a third Postgres isn't needed for it.
+    #
+    # ⚠️ `inngest start` REFUSES TO BOOT without both keys — measured: `Error: signing-key is
+    # required`, then `Error: at least one event-key is required`. `inngest dev` needs
+    # neither, which is why the dev stack never surfaced this. INNGEST_SIGNING_KEY must be
+    # bare hex of even length (`openssl rand -hex 32`); a Cloud-style `signkey-prod-…` prefix
+    # is rejected outright. Both values must match what apps/ingestion/.env and apps/web/.env
+    # set, byte for byte — the same duplication posture as INGESTION_USAGE_TOKEN across
+    # .env.litellm and apps/ingestion/.env.
+    #
+    # Those two keys alone are not enough: the SDK clients must also be pointed here with
+    # INNGEST_BASE_URL=http://inngest:8288, or they register functions and send events to
+    # Inngest Cloud instead while this container sits idle and everything looks healthy.
+    env_file: .env.inngest
+    # `--sqlite-dir` and `--sdk-url` stay flags: neither has an environment-variable form.
     command:
       [
         'inngest',

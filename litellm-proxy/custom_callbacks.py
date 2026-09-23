@@ -77,6 +77,14 @@ from tiers import parse_tiers, tier_for
 # in production (§12).
 # `text_completion` is excluded on purpose: no guide in §7.1 uses it, and allowing it would
 # bill through a path this platform never measured.
+#
+# ⚠️ Two live LiteLLM routes bypass this set entirely, because they never invoke
+# `async_pre_call_hook` at all: `POST /v1/responses/input_tokens` and
+# `POST /v1/messages/count_tokens` call `proxy_server.token_counter(call_endpoint=True)`
+# directly, which for an `openai/<slug>` deployment issues a real upstream POST to
+# PROVIDER_API_BASE with PROVIDER_API_KEY — no balance check, no usage event, no trace.
+# Nothing here can gate them. `deployments/nginx.conf` keeps them closed and is the only
+# thing that can; it must keep doing so.
 ALLOWED_CALL_TYPES = frozenset(
 	{"completion", "acompletion", "aresponses", "anthropic_messages", "aanthropic_messages"}
 )
@@ -93,6 +101,19 @@ _TOKENIZER_MODEL = "gpt-4o"
 _MAX_TOKENIZE_BYTES = 4_000_000
 
 _BALANCE_CHECK_TIMEOUT_SECONDS = 0.25
+# Separate from the balance budget above, and deliberately far larger. `asyncpg.create_pool`
+# connects eagerly with `min_size=1`, measured at 51-82ms against a warm idle local Postgres —
+# a fifth to a third of the whole 250ms budget before a single query runs. On a VPS where
+# postgres-app has just finished WAL recovery and three services connect at once, that budget
+# is gone, and a database that is merely slow to start reads as a hard failure. This matters
+# because `docker compose restart` does not honour `depends_on: service_healthy` at all and a
+# reboot ignores it too, so retrying here is the only thing covering those two cases.
+_POOL_CONNECT_TIMEOUT_SECONDS = 5.0
+_POOL_CONNECT_RETRY_DELAYS_SECONDS = (0.25, 0.5, 1.0, 2.0)
+# One alert per kind per window. `_alert` posts to ingestion, which forwards each one to
+# Telegram synchronously with no dedupe — without this, a postgres-app outage sends one
+# message per inference request.
+_ALERT_THROTTLE_SECONDS = 60.0
 _HTTP_TIMEOUT_SECONDS = 5.0
 _USAGE_RETRY_DELAYS_SECONDS = (0.5, 1.0, 2.0)
 _GRID_CACHE_TTL_SECONDS = 60.0
@@ -109,10 +130,19 @@ def _env(name: str, default: str | None = None) -> str | None:
 
 
 if os.environ.get("MEASURE_DUMP_DIR"):
-	# Loud on purpose (§2.5 of the plan): this directory fills with unredacted prompts and
-	# responses for every request. It must never be set outside a deliberate measurement
-	# session, and never in an image that is actually serving traffic.
-	print(  # noqa: T201 — intentional, see above; this must show up even if logging is misconfigured
+	# This directory fills with unredacted prompts and responses for every request, which is
+	# the one thing §8.7 promises never happens. A warning printed at import is a line to
+	# scroll past during the exact incident that would tempt someone to set this, so it is a
+	# hard stop instead: a measurement session (§2.5) opts in explicitly with MEASURE_SESSION=1
+	# on the command line, and no production environment can acquire that by accident.
+	if _env("MEASURE_SESSION") != "1":
+		raise RuntimeError(
+			"MEASURE_DUMP_DIR is set without MEASURE_SESSION=1. This writes every request's "
+			"raw provider payload — prompts and completions — to disk, and must never happen "
+			"in an image serving real traffic. Set MEASURE_SESSION=1 deliberately, against "
+			"docker-compose.dev.yml, or unset MEASURE_DUMP_DIR."
+		)
+	print(  # noqa: T201 — intentional; this must show up even if logging is misconfigured
 		"!!! MEASURE_DUMP_DIR is set — every request's raw provider payload is being written "
 		"to disk. This must not be running against real traffic. !!!",
 		flush=True,
@@ -132,21 +162,53 @@ class ProxyHandler(CustomLogger):
 		self._http = httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS)
 		self._background_tasks: set[asyncio.Task] = set()
 		self._dropped_usage_events = 0
+		# kind -> (last sent at, suppressed since). See _ALERT_THROTTLE_SECONDS.
+		self._alert_state: dict[str, tuple[float, int]] = {}
 
 	# ---------------------------------------------------------------- infrastructure -----
 
 	async def _get_pool(self) -> asyncpg.Pool:
+		"""Acquire (once) the pool against the app database, retrying a cold dependency.
+
+		`self._pool` is only assigned on success, so a failed attempt leaves it `None` and the
+		next request tries again rather than poisoning the process. The retry loop is what
+		covers the two cases `depends_on` cannot: `docker compose restart` does not re-evaluate
+		`condition: service_healthy`, and a VPS reboot starts every `unless-stopped` container
+		in parallel, ignoring dependency order entirely.
+		"""
 		if self._pool is not None:
 			return self._pool
 		async with self._pool_lock:
-			if self._pool is None:
-				dsn = _env("APP_DATABASE_URL")
-				if not dsn:
-					raise RuntimeError("APP_DATABASE_URL is not set")
-				self._pool = await asyncpg.create_pool(
-					dsn, min_size=1, max_size=4, command_timeout=_BALANCE_CHECK_TIMEOUT_SECONDS
-				)
-			return self._pool
+			if self._pool is not None:
+				return self._pool
+			dsn = _env("APP_DATABASE_URL")
+			if not dsn:
+				raise RuntimeError("APP_DATABASE_URL is not set")
+
+			last_error: Exception | None = None
+			for attempt, delay in enumerate((*_POOL_CONNECT_RETRY_DELAYS_SECONDS, None)):
+				try:
+					self._pool = await asyncio.wait_for(
+						asyncpg.create_pool(
+							dsn,
+							min_size=1,
+							max_size=4,
+							command_timeout=_BALANCE_CHECK_TIMEOUT_SECONDS,
+						),
+						timeout=_POOL_CONNECT_TIMEOUT_SECONDS,
+					)
+					if attempt:
+						await self._alert(
+							"balance_db_reconnected", f"connected after {attempt} retries"
+						)
+					return self._pool
+				except Exception as exc:  # noqa: BLE001 — retried below, re-raised if terminal
+					last_error = exc
+					if delay is None:
+						break
+					await asyncio.sleep(delay)
+
+			raise last_error if last_error else RuntimeError("could not create app db pool")
 
 	def _dispatch(self, coro) -> None:
 		"""Fire-and-forget, with a strong reference kept until the task finishes.
@@ -166,6 +228,21 @@ class ProxyHandler(CustomLogger):
 		token = _env("INGESTION_USAGE_TOKEN")
 		if not base or not token:
 			return
+
+		# One per kind per window, carrying a count of what it stands for. The receiving end
+		# (apps/ingestion/src/routes/litellm-alerts.ts) forwards every alert to Telegram
+		# synchronously and does not dedupe, so an outage that fails one alert per inference
+		# request would be a flood rather than a signal — and the flood is worst exactly when
+		# someone needs to read the first message.
+		now = time.monotonic()
+		last_sent, suppressed = self._alert_state.get(kind, (0.0, 0))
+		if now - last_sent < _ALERT_THROTTLE_SECONDS:
+			self._alert_state[kind] = (last_sent, suppressed + 1)
+			return
+		self._alert_state[kind] = (now, 0)
+		if suppressed:
+			detail = f"{detail} (+{suppressed} suppressed in the last {int(_ALERT_THROTTLE_SECONDS)}s)"
+
 		try:
 			await self._http.post(
 				f"{base.rstrip('/')}/litellm/alerts",
@@ -188,8 +265,14 @@ class ProxyHandler(CustomLogger):
 			raise HTTPException(status_code=404, detail="Not found")
 
 		try:
+			# The pool is acquired OUTSIDE the budget below — it has its own, far larger one.
+			# Creating it connects eagerly, which costs 20-30x a warm query even against an
+			# idle database, so leaving it inside made "postgres-app is still starting" look
+			# identical to "the balance query is too slow" and 503'd a healthy deployment.
+			pool = await self._get_pool()
 			return await asyncio.wait_for(
-				self._check_balance(user_api_key_dict, data), timeout=_BALANCE_CHECK_TIMEOUT_SECONDS
+				self._check_balance(pool, user_api_key_dict, data),
+				timeout=_BALANCE_CHECK_TIMEOUT_SECONDS,
 			)
 		except HTTPException:
 			raise
@@ -200,12 +283,11 @@ class ProxyHandler(CustomLogger):
 			self._dispatch(self._alert("balance_check_error", type(exc).__name__))
 			raise HTTPException(status_code=503, detail="Billing temporarily unavailable") from None
 
-	async def _check_balance(self, user_api_key_dict: Any, data: dict) -> dict:
+	async def _check_balance(self, pool: asyncpg.Pool, user_api_key_dict: Any, data: dict) -> dict:
 		key_alias = getattr(user_api_key_dict, "key_alias", None)
 		if not key_alias:
 			raise HTTPException(status_code=403, detail="No account associated with this key")
 
-		pool = await self._get_pool()
 		async with pool.acquire() as conn:
 			row = await conn.fetchrow(
 				"""
@@ -259,6 +341,43 @@ class ProxyHandler(CustomLogger):
 		parsed = parse_tiers(raw)
 		self._grid_cache = (time.monotonic(), parsed)
 		return parsed
+
+	# ------------------------------------------------------------------ response headers --
+
+	async def async_post_call_response_headers_hook(
+		self,
+		data: dict,
+		user_api_key_dict: Any,
+		response: Any,
+		request_headers: dict | None = None,
+		litellm_call_info: dict | None = None,
+	) -> dict:
+		"""Blank the response headers that would hand a customer the provider's identity.
+
+		LiteLLM stamps `x-litellm-model-api-base` — the deployment's `api_base`, i.e.
+		PROVIDER_API_BASE — onto every successful completion, and re-emits every one of the
+		upstream's own response headers prefixed `llm_provider-`. Both reach the caller.
+		§8.1ter keeps that value out of the repo, out of config.yaml and out of every log
+		line; publishing it in a response header undoes all of that.
+
+		`deployments/nginx.conf` strips these names outright, which is the real fix — this
+		hook can only overwrite a value, never remove the header (the proxy merges the result
+		with `.update()`). It is here for the half nginx cannot cover: the `llm_provider-*`
+		family is unbounded, so a vendor-specific name nobody enumerated would sail through,
+		and reading `_hidden_params` catches whatever the vendor actually sent. It also still
+		holds if a request ever reaches :4000 without passing through nginx at all.
+		"""
+		hidden = getattr(response, "_hidden_params", None)
+		if not isinstance(hidden, dict) and isinstance(response, dict):
+			hidden = response.get("_hidden_params")
+
+		blanked: dict[str, str] = {"x-litellm-model-api-base": ""}
+		if isinstance(hidden, dict):
+			for key in hidden.get("additional_headers") or {}:
+				if str(key).startswith("llm_provider-"):
+					blanked[str(key)] = ""
+
+		return blanked
 
 	# -------------------------------------------------------------------- usage callbacks -
 

@@ -5,7 +5,6 @@ import type { Drivers } from '../../drivers';
 import type { Env } from '../../env';
 import { log } from '../../log';
 import type { InngestClient } from '../client';
-import { logRunContext } from '../logging';
 
 const providerModel = z.object({ id: z.string().min(1), capabilities: z.array(z.string()).optional() });
 
@@ -55,8 +54,7 @@ async function fetchProviderModelIds(env: Env): Promise<{ ids: string[]; skipped
 export function createCheckProviderCatalogue(client: InngestClient, db: Database, env: Env, drivers: Drivers) {
 	return client.createFunction(
 		{ id: 'check-provider-catalogue', retries: 2, triggers: [{ cron: '0 0 */3 * *' }] },
-		async ({ runId, attempt }) => {
-			logRunContext('check-provider-catalogue', runId, attempt);
+		async () => {
 
 			if (!env.PROVIDER_API_BASE) {
 				log.info('check_provider_catalogue_unconfigured', {});

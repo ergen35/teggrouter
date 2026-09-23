@@ -3,7 +3,6 @@ import type { Database } from '../../db';
 import type { Drivers } from '../../drivers';
 import type { LiteLlmDb } from '../../litellm-db';
 import type { InngestClient } from '../client';
-import { logRunContext } from '../logging';
 
 /**
  * Two functions, not one function with two `triggers` entries: the plan's own sketch (§3.6)
@@ -19,8 +18,7 @@ import { logRunContext } from '../logging';
 export function createReconcileSpendLogs(client: InngestClient, db: Database, litellmDb: LiteLlmDb, drivers: Drivers) {
 	return client.createFunction(
 		{ id: 'reconcile-spend-logs', retries: 2, singleton: { mode: 'skip' }, triggers: [{ cron: '*/10 * * * *' }] },
-		async ({ runId, attempt }) => {
-			logRunContext('reconcile-spend-logs', runId, attempt);
+		async () => {
 			await reconcileSpendLogs(db, litellmDb, drivers, 6);
 		}
 	);
@@ -41,8 +39,7 @@ export function createReconcileSpendLogsNightly(
 			singleton: { mode: 'skip' },
 			triggers: [{ cron: '20 4 * * *' }]
 		},
-		async ({ runId, attempt }) => {
-			logRunContext('reconcile-spend-logs-nightly', runId, attempt);
+		async () => {
 			await reconcileSpendLogs(db, litellmDb, drivers, 48);
 		}
 	);

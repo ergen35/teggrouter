@@ -16,7 +16,25 @@ import type { RequestEvent, RequestHandler } from './$types';
  */
 function withClientAddress(event: RequestEvent): Request {
 	const headers = new Headers(event.request.headers);
-	headers.set('x-forwarded-for', event.getClientAddress());
+
+	let address: string | undefined;
+	try {
+		address = event.getClientAddress();
+	} catch {
+		/*
+		 * `ADDRESS_HEADER=x-forwarded-for` (apps/web/Dockerfile) makes adapter-node *throw* when
+		 * the header is absent rather than fall back to the socket — so a request that did not
+		 * come through nginx would turn every `/api/auth/*` path into a 500. There is genuinely
+		 * no trustworthy address in that case, and the only callers who can reach the port
+		 * directly are on the VPS's own loopback (the container healthcheck, a `curl` during an
+		 * incident): better-auth gets none and falls back to its shared bucket, which is the
+		 * right answer for them and leaves real traffic's per-IP bucket intact.
+		 */
+	}
+
+	if (address) headers.set('x-forwarded-for', address);
+	else headers.delete('x-forwarded-for');
+
 	return new Request(event.request, { headers });
 }
 

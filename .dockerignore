@@ -1,0 +1,75 @@
+# Build context exclusions, shared by apps/web/Dockerfile and apps/ingestion/Dockerfile.
+# Both build from the repository ROOT, so this file governs both.
+#
+# The node_modules rule below is load-bearing, not hygiene. Bun's `file:` linker materialises
+# @teggrouter/{db,shared} as a directory of per-file symlinks whose targets are ABSOLUTE host
+# paths (/home/<user>/.../packages/shared/package.json). Copied into an image those are all
+# dangling, and `bun install` run on top of the stale directory rewrites each entry to a
+# self-referential link (`package.json -> package.json`) instead of replacing it — which is
+# the real cause of the breakage previously attributed to "a Bun bug specific to BuildKit".
+# Keep node_modules out of the context and bun links correctly with no workaround.
+
+# ---- secrets: every .env, but never the committed *.example templates ----
+# The negations are spelled out rather than written `!**/*.example`: a negation that can
+# match inside node_modules forces Docker to walk all 900MB of it instead of pruning the
+# whole subtree, and leaves empty node_modules dirs behind in the context.
+**/.env
+**/.env.*
+!**/.env.example
+!**/.env.*.example
+
+# ---- build output: regenerated inside the image ----
+apps/web/build
+**/.svelte-kit
+**/dist
+**/*.tsbuildinfo
+
+# ---- VCS & tooling metadata ----
+.git
+.gitignore
+.github
+.claude
+.impeccable
+
+# ---- test artefacts. e2e/.auth holds Playwright storage state for a real ADMIN session ----
+**/e2e/.auth
+**/test-results
+**/playwright-report
+**/blob-report
+**/.playwright
+**/coverage
+
+# ---- local driver spool dirs (evlog fs drain, mail/storage/telegram dev drivers) ----
+**/.evlog
+**/.mail
+**/.storage
+**/.telegram
+
+# ---- litellm measurement dumps: raw, unredacted prompts ----
+litellm-proxy/measure
+
+# ---- python / editor / OS noise ----
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/.mypy_cache
+**/.ruff_cache
+**/.DS_Store
+**/*.swp
+**/.idea
+**/.vscode
+
+# ---- compose files, Dockerfiles and logs: never read *by* a build ----
+# Ignoring Dockerfiles is safe with BuildKit (the `-f` file is sent as its own context) and
+# keeps a Dockerfile edit from invalidating the `COPY apps/<svc>` layer below it.
+docker-compose*.yml
+Dockerfile*
+**/Dockerfile*
+**/*.log
+
+# ---- dependency trees ----
+# LAST on purpose: .dockerignore is last-match-wins, and several packages inside
+# node_modules ship their own `.env.example`, which the negations above would otherwise
+# re-include — forcing Docker to walk the whole 900MB tree and leaving empty
+# node_modules/ directories in the context. Keeping this rule last prunes the subtree.
+**/node_modules

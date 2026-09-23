@@ -6,7 +6,6 @@ import type { Database } from '../../db';
 import type { Drivers } from '../../drivers';
 import { log } from '../../log';
 import { eventTypes, type InngestClient } from '../client';
-import { logRunContext } from '../logging';
 
 /**
  * The debit path. Triggered by `litellm/request.completed` — from `POST /litellm/usage`
@@ -30,8 +29,7 @@ import { logRunContext } from '../logging';
 export function createSyncUsageEvents(client: InngestClient, db: Database, drivers: Drivers) {
 	return client.createFunction(
 		{ id: 'sync-usage-events', retries: 4, triggers: { event: EVENTS.requestCompleted.name } },
-		async ({ event, runId, attempt }) => {
-			logRunContext('sync-usage-events', runId, attempt);
+		async ({ event }) => {
 
 			const parsed = EVENTS.requestCompleted.schema.safeParse(event.data);
 			if (!parsed.success) {

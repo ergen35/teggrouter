@@ -107,8 +107,13 @@ export const variables = defineEnvVars({
 	},
 	INNGEST_EVENT_KEY: {
 		description:
-			'Inngest Cloud event key, used to send events (this app never runs a function, so it has no need of a signing key). Optional: without it and without INNGEST_DEV, `emit()` logs and drops every event rather than throwing — a ticket must not fail to open because the bus is down.',
+			'Inngest event key, used to send events (this app never runs a function, so it has no need of a signing key). Optional: without it and without INNGEST_DEV, `emit()` logs and drops every event rather than throwing — a ticket must not fail to open because the bus is down.',
 		schema: z.string().min(1).optional()
+	},
+	INNGEST_BASE_URL: {
+		description:
+			'Origin of the self-hosted Inngest server (`http://inngest:8288` on the compose network, §12). One variable covers both directions — the SDK resolves event sending and function registration from the same base, and `inngest start` answers both on one port. **Unset means Inngest Cloud**, which is a silent misdirection rather than an error: events 401 and functions register against api.inngest.com, so nothing ever runs. Optional only so a real Cloud deployment stays possible.',
+		schema: z.string().url().optional()
 	},
 	EVLOG_DRAIN_PATH: {
 		description:

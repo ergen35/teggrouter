@@ -7,6 +7,7 @@ __pycache__
 !.env.example
 !.env.litellm.example
 !.env.postgres.example
+!.env.inngest.example
 
 # litellm-proxy: measurement dumps carry unredacted prompts (see litellm-proxy/README.md)
 litellm-proxy/measure/*

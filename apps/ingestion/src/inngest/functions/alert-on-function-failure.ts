@@ -2,7 +2,6 @@ import { z } from 'zod';
 import type { Drivers } from '../../drivers';
 import { log } from '../../log';
 import { INNGEST_APP_ID, type InngestClient } from '../client';
-import { logRunContext } from '../logging';
 
 /**
  * A function that has exhausted its retries and is never coming back — the platform's
@@ -30,8 +29,7 @@ const SYNC_USAGE_EVENTS_FUNCTION_ID = `${INNGEST_APP_ID}-sync-usage-events`;
 export function createAlertOnFunctionFailure(client: InngestClient, drivers: Drivers) {
 	return client.createFunction(
 		{ id: 'alert-on-function-failure', retries: 0, triggers: { event: 'inngest/function.failed' } },
-		async ({ event, runId, attempt }) => {
-			logRunContext('alert-on-function-failure', runId, attempt);
+		async ({ event }) => {
 
 			const parsed = functionFailedData.safeParse(event.data);
 			if (!parsed.success) {

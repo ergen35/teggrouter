@@ -1,6 +1,7 @@
 import { Inngest, eventType } from 'inngest';
 import { EVENTS } from '@teggrouter/shared';
 import type { Env } from '../env';
+import { InngestRunContextLogging } from './logging';
 
 /**
  * One `eventType()` per entry in `@teggrouter/shared`'s `EVENTS` registry. That package holds
@@ -40,9 +41,19 @@ export function createInngestClient(env: Env) {
 	return new Inngest({
 		id: INNGEST_APP_ID,
 		isDev: env.INNGEST_DEV,
+		/*
+		 * Aims both halves of the SDK at the self-hosted `inngest start` container: event
+		 * sending and — the one that matters more here — function registration. Left undefined
+		 * this service registers its functions against api.inngest.com, while the self-hosted
+		 * server's own `--sdk-url` probe still reaches `/api/inngest` and reports the app as
+		 * reachable. Nothing errors; no function ever runs.
+		 */
+		baseUrl: env.INNGEST_BASE_URL,
 		eventKey: env.INNGEST_EVENT_KEY,
 		signingKey: env.INNGEST_SIGNING_KEY,
-		events: Object.values(eventTypes)
+		events: Object.values(eventTypes),
+		// A class, not an instance: the SDK instantiates one per request. See `./logging`.
+		middleware: [InngestRunContextLogging]
 	});
 }
 

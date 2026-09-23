@@ -60,6 +60,10 @@ const schema = z
 			.transform((value) => value === '1' || value === 'true'),
 		INNGEST_EVENT_KEY: z.string().min(1).optional(),
 		INNGEST_SIGNING_KEY: z.string().min(1).optional(),
+		/**
+		 * Origin of the self-hosted Inngest server (`http://inngest:8288` on the compose network, §12). One variable covers both directions — the SDK resolves event sending and function registration from the same base, and `inngest start` answers both on one port. **Unset means Inngest Cloud**, which is a silent misdirection rather than an error: events 401 and functions register against api.inngest.com, so nothing ever runs. Optional only so a real Cloud deployment stays possible.
+		 */
+		INNGEST_BASE_URL: z.string().url().optional(),
 
 		/**
 		 * The provider's own health/status endpoint. **Never logged, never included in an

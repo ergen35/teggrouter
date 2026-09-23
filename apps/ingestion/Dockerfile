@@ -10,30 +10,33 @@
 # --production` auto-installs a `file:` dependency's peerDependencies into the *consumer's*
 # node_modules — confirmed by installing this exact tree with `--production` in a scratch
 # copy and booting `src/index.ts` against real Postgres instances before writing this down.
-# Nothing here needed moving out of `packages/db`'s peerDependencies to make this work.
+# The other half of what makes that work, and the reason `drizzle-orm` is deliberately NOT a
+# dependency of apps/ingestion: `bun install --production` inside `packages/db` also installs
+# that package's OWN peerDependencies into `packages/db/node_modules`, which is what resolves
+# the bare `drizzle-orm` imports in `packages/db/src` — this service has no bundler to inline
+# them. Declaring it here too would make a third copy, which apps/web's eslint config bans
+# for the reason drizzle's class identity checks break across duplicate instances.
 
 FROM oven/bun:1.4.2-slim@sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61 AS runtime
 WORKDIR /repo
 ENV HUSKY=0
+# COPY and install interleaved, one package at a time — Bun's `file:` linker mirrors only
+# the files present at install time, so each package must be on disk before the install that
+# links it, and an edit to this service's source then leaves the two package layers cached.
+#
+# ⚠️ Correct only because the root `.dockerignore` keeps `node_modules` out of the build
+# context — and that matters more here than in apps/web, because this service has no build
+# step to fail loudly: Bun runs `src/index.ts` straight from source, so a bad link surfaces
+# as a `Cannot find module '@teggrouter/shared/email'` on a live request rather than at build
+# time. `bun install` never validates the links it writes, so the image builds green either
+# way. Verified by running the image and importing both packages. See apps/web/Dockerfile
+# and the root `.dockerignore` for why copying host `node_modules` in breaks the linker.
 COPY packages/shared packages/shared
-COPY packages/db packages/db
-COPY apps/ingestion apps/ingestion
 RUN cd packages/shared && bun install --frozen-lockfile --production
-# ⚠️ Same fix as apps/web/Dockerfile, more load-bearing here: this service has no build step
-# (Bun runs `src/index.ts` straight from source), so `@teggrouter/db`/`@teggrouter/shared`
-# are read out of node_modules at actual runtime, not just while a bundler is looking. Left
-# to `bun install`'s own linking, this exact BuildKit environment produces a directory of
-# broken per-file symlinks (each one's target equal to its own filename) instead of a link to
-# the real source — measured against apps/web's identical install, not assumed to apply here
-# unverified. One absolute directory symlink per package replaces whichever of Bun's internal
-# per-file relative-path computations is wrong, rather than depending on it.
-RUN cd packages/db && bun install --frozen-lockfile --production \
-	&& rm -rf node_modules/@teggrouter/shared \
-	&& mkdir -p node_modules/@teggrouter && ln -s /repo/packages/shared node_modules/@teggrouter/shared
-RUN cd apps/ingestion && bun install --frozen-lockfile --production \
-	&& rm -rf node_modules/@teggrouter/db node_modules/@teggrouter/shared \
-	&& mkdir -p node_modules/@teggrouter && ln -s /repo/packages/db node_modules/@teggrouter/db \
-	&& mkdir -p node_modules/@teggrouter && ln -s /repo/packages/shared node_modules/@teggrouter/shared
+COPY packages/db packages/db
+RUN cd packages/db && bun install --frozen-lockfile --production
+COPY apps/ingestion apps/ingestion
+RUN cd apps/ingestion && bun install --frozen-lockfile --production
 
 WORKDIR /repo/apps/ingestion
 ENV NODE_ENV=production

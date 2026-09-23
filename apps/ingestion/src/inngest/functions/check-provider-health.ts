@@ -4,7 +4,6 @@ import type { Database } from '../../db';
 import type { Env } from '../../env';
 import { log } from '../../log';
 import { eventTypes, type InngestClient } from '../client';
-import { logRunContext } from '../logging';
 
 /** §8.1ter: reachability only, never per-model — LiteLLM's own `/health` costs a real
  * inference per configured model, which under tier pricing is money spent watching
@@ -81,8 +80,7 @@ export function createCheckProviderHealth(client: InngestClient, db: Database, e
 			singleton: { mode: 'skip' },
 			triggers: [{ cron: '*/5 * * * *' }]
 		},
-		async ({ runId, attempt }) => {
-			logRunContext('check-provider-health', runId, attempt);
+		async () => {
 
 			if (!env.PROVIDER_HEALTH_URL) {
 				log.info('check_provider_health_unconfigured', {});

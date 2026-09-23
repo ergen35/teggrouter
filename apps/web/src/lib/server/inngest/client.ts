@@ -1,6 +1,6 @@
 import { Inngest, eventType } from 'inngest';
 import { EVENTS } from '@teggrouter/shared';
-import { INNGEST_DEV, INNGEST_EVENT_KEY } from '$app/env/private';
+import { INNGEST_BASE_URL, INNGEST_DEV, INNGEST_EVENT_KEY } from '$app/env/private';
 
 /**
  * The three support events, the only ones this app emits — `payment/*`, `litellm/*` and
@@ -27,10 +27,16 @@ const eventTypes = {
  * no signing key, and no app id that matters to Inngest's own tooling (nothing syncs
  * functions under it). `isDev` mirrors the same "read as a literal, don't coerce" rule as
  * `apps/ingestion/src/env.ts`: an env var of `"false"` must not evaluate truthy.
+ *
+ * `baseUrl` is what aims this at the self-hosted server in production. Left undefined the SDK
+ * defaults to Inngest Cloud, where an event key minted by our own `inngest start` is unknown
+ * — every send 401s, and `send()` below deliberately swallows that, so the support events
+ * would disappear with nothing but a console line to show for it.
  */
 const client = new Inngest({
 	id: 'teggrouter-web',
 	isDev: INNGEST_DEV === '1' || INNGEST_DEV === 'true',
+	baseUrl: INNGEST_BASE_URL,
 	eventKey: INNGEST_EVENT_KEY,
 	events: Object.values(eventTypes)
 });

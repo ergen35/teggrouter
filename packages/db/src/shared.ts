@@ -16,6 +16,13 @@
  * Node/Bun still resolve `zod`/`decimal.js` correctly from inside `packages/shared/src/*`
  * because module resolution walks up from the file being imported, not from the importer.
  *
+ * ⚠️ This is also what makes the package incompatible with `bun install --linker=isolated`:
+ * isolated linking relocates the package into a content-addressed `.bun/` store where the
+ * relative path below points at nothing, and the failure shows up only at runtime
+ * (`Cannot find module '../../shared/src/index'`) — not at install and not at build. The
+ * default hoisted linker works precisely because the per-file symlinks make `realpath` land
+ * back in `packages/db/src`. Measured while removing the Dockerfile symlink workaround.
+ *
  * Every other file in this package imports shared's exports from here, so the relative path
  * and its explanation live in exactly one place.
  */
