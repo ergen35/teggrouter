@@ -47,9 +47,10 @@ export default defineConfig({
 			 * back to the request headers, where the protocol defaults to `https`. A browser on
 			 * `http://localhost:4173` therefore looks cross-site to itself.
 			 *
-			 * Naming the protocol header is what production needs anyway: Caddy sets
-			 * `x-forwarded-proto`, so the same setting makes the deployment resolve its own origin.
-			 * The suite sends the header itself (see `use` below) because nothing proxies it here.
+			 * Naming the protocol header is what production needs anyway: deployments/nginx.conf
+			 * sets `x-forwarded-proto` explicitly, so the same setting makes the deployment
+			 * resolve its own origin. The suite sends the header itself (see `use` below) because
+			 * nothing proxies it here.
 			 */
 			PROTOCOL_HEADER: 'x-forwarded-proto',
 			// One identifier for the whole run, so the setup projects and the teardown agree on
