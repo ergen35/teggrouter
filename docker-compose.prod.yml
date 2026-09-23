@@ -1,0 +1,249 @@
+# Production stack. Every service here is Docker-internal — the reverse proxy is nginx,
+# installed natively on the VPS and piloted by aaPanel, never a container (deployments/
+# nginx.conf, Phase 7 correction). That is why every port below binds to `127.0.0.1` rather
+# than being left unpublished the way `internal: true` would suggest: nginx reaches these
+# services the same way any other host process would, over the loopback interface, not over
+# the Docker network. ⚠️ It is the `127.0.0.1:` prefix on each mapping that protects these
+# ports, not `ufw` — Docker writes its own rules into the `DOCKER-USER` chain, which iptables
+# evaluates *before* ufw's `INPUT` chain, so a port published on `0.0.0.0` would be reachable
+# from the internet regardless of what ufw says. The network itself is not marked
+# `internal: true`: that would also cut egress to the AI provider, Telegram and Resend, which
+# every one of these services needs to reach outward.
+#
+# Secrets: `apps/web/.env`, `apps/ingestion/.env` and `.env.litellm` at the repository root —
+# the same per-service files apps/web and apps/ingestion already read for local dev (see
+# their own `.env.example`), and the same root `.env.litellm` docker-compose.dev.yml already
+# uses. A production deployment fills these with production values (§11, docs/deploy.md) —
+# nothing new is introduced here on top of what those files already declare.
+#
+# ⚠️ No `${VAR}` interpolation anywhere below, and deliberately: that syntax resolves from
+# compose's *own* environment — a file literally named `.env` next to this one, or the
+# invoking shell's environment — never from an `env_file:` entry, which only reaches the
+# one container it is attached to. docker-compose.dev.yml's own comment already explains why
+# this repo avoids a root `.env`: it would collide in meaning with apps/web's and
+# apps/ingestion's own per-app `.env`. So `postgres-app`/`postgres-litellm`'s passwords live
+# only in `.env.postgres` (read by those two containers alone), and every *consumer* of a
+# database — web, ingestion, litellm — gets its own already-complete connection string
+# (`DATABASE_URL`, `LITELLM_DATABASE_URL`, `APP_DATABASE_URL`, `LITELLM_PROXY_DATABASE_URL`)
+# from its own env file, exactly as apps/web/.env.example and apps/ingestion/.env.example
+# already show. Keeping the password embedded in those strings in sync with what
+# `.env.postgres` set is on whoever fills these files in (docs/deploy.md) — the same posture
+# apps/ingestion/.env.example already documents for `INGESTION_USAGE_TOKEN` against
+# `.env.litellm`.
+name: teggrouter-prod
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '50m'
+    max-file: '5'
+
+services:
+  postgres-app:
+    image: postgres:18.6-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: teggrouter
+      POSTGRES_DB: teggrouter
+    env_file: .env.postgres
+    volumes:
+      # 18.x moved PGDATA into a versioned subdirectory of the mount point — the same reason
+      # docker-compose.dev.yml mounts the parent rather than .../data.
+      - pgdata-app:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U teggrouter -d teggrouter']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # No port published: only services on this Docker network need it — nginx never talks to
+    # Postgres directly, and nothing outside this stack should be able to.
+
+  postgres-litellm:
+    image: postgres:18.6-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_DB: litellm
+    env_file: .env.postgres
+    volumes:
+      - pgdata-litellm:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U litellm -d litellm']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  litellm:
+    build:
+      context: ./litellm-proxy
+    restart: unless-stopped
+    logging: *default-logging
+    # `.env.litellm` supplies APP_DATABASE_URL and LITELLM_PROXY_DATABASE_URL directly
+    # (pointed at `postgres-app:5432` / `postgres-litellm:5432` — the compose service names,
+    # not dev's `127.0.0.1:15432` — see docs/deploy.md), same as it already supplies
+    # PROVIDER_API_BASE/PROVIDER_API_KEY and LITELLM_MASTER_KEY.
+    env_file: .env.litellm
+    environment:
+      # A Docker service name, not `host.docker.internal`: docker-compose.dev.yml needs that
+      # trick because dev's ingestion runs natively on the host; here both litellm and
+      # ingestion are containers on the same network, so the plain service name resolves.
+      INGESTION_BASE_URL: http://ingestion:3001
+    ports:
+      - '127.0.0.1:4000:4000'
+    volumes:
+      - ./litellm-proxy/measure:/measure
+    depends_on:
+      postgres-litellm:
+        condition: service_healthy
+    # A generation already in flight when a redeploy stops this container should get to
+    # finish rather than being cut off mid-stream.
+    stop_grace_period: 30s
+    healthcheck:
+      # The Wolfi runtime has neither curl nor a guaranteed wget — the venv's own Python
+      # (already on PATH) is what's actually there. Same check as docker-compose.dev.yml.
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request as u; u.urlopen('http://localhost:4000/health/liveliness', timeout=3)"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    logging: *default-logging
+    # DATABASE_URL comes from this file, pointed at `postgres-app:5432` (see docs/deploy.md) —
+    # not overridden here, same reasoning as the litellm service above.
+    env_file: apps/web/.env
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - logs-web:/app/.evlog/logs
+    depends_on:
+      postgres-app:
+        condition: service_healthy
+    healthcheck:
+      # Any HTTP response, including an error page, is proof the server is listening — and
+      # since `init()` (migrations) runs before the server ever calls `listen()` (§12), a
+      # response at all is proof migrations already succeeded. There is no dedicated /health
+      # route on this service (unlike ingestion) because none is needed for that proof.
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: apps/ingestion/Dockerfile
+    restart: unless-stopped
+    logging: *default-logging
+    # DATABASE_URL and LITELLM_DATABASE_URL come from this file, pointed at `postgres-app:5432`
+    # and `postgres-litellm:5432` respectively (see docs/deploy.md).
+    env_file: apps/ingestion/.env
+    ports:
+      # Published only because nginx forwards POST /webhooks/dodopayments here directly
+      # (deployments/nginx.conf) — nothing else on the host needs to reach this service.
+      - '127.0.0.1:3001:3001'
+    volumes:
+      - logs-ingestion:/repo/apps/ingestion/.evlog/logs
+    depends_on:
+      # The web owns the schema (§12) — ingestion's first query must not race its migrations.
+      web:
+        condition: service_healthy
+      postgres-litellm:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'bun',
+          '-e',
+          "fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+  redis:
+    # Valkey, not Redis — same protocol, none of Redis's post-7 licensing questions.
+    image: valkey/valkey:8.1-alpine
+    restart: unless-stopped
+    logging: *default-logging
+    command: ['valkey-server', '--appendonly', 'yes']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'valkey-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  inngest:
+    image: inngest/inngest:v1.45.1
+    restart: unless-stopped
+    logging: *default-logging
+    # Self-hosted, not `inngest dev`: `inngest dev`'s queue is in-memory and would lose every
+    # run in flight on a restart (a redeploy, a crash) — Valkey backs the real queue, SQLite
+    # keeps run history so a third Postgres isn't needed for it.
+    command:
+      [
+        'inngest',
+        'start',
+        '--sqlite-dir',
+        '/data',
+        '--redis-uri',
+        'redis://redis:6379',
+        '--sdk-url',
+        'http://ingestion:3001/api/inngest'
+      ]
+    ports:
+      # UI only, never the internet: reached over an SSH tunnel (docs/deploy.md).
+      - '127.0.0.1:8288:8288'
+    volumes:
+      - inngest-data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+      ingestion:
+        condition: service_healthy
+
+  # `docker compose --profile tools run --rm web-tools run create-admin` — never started by a
+  # plain `up`. The runtime image has no Bun, no scripts/, no better-auth in node_modules (it
+  # is bundled into the SSR build, not installed) — none of those exist in an image that
+  # could run this, which is why this reuses the web Dockerfile's `web-tools` stage instead.
+  web-tools:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      target: web-tools
+    profiles: [tools]
+    env_file: apps/web/.env
+    depends_on:
+      postgres-app:
+        condition: service_healthy
+
+volumes:
+  pgdata-app:
+  pgdata-litellm:
+  inngest-data:
+  redis-data:
+  logs-web:
+  logs-ingestion:

@@ -73,7 +73,8 @@ from tiers import parse_tiers, tier_for
 # Exactly the three surfaces §8.1 sells (plus their less common spellings — see module
 # docstring). Everything else — embeddings, images, batches, files, realtime, pass-through,
 # the admin/management routes — is refused here as a second line of defense behind the
-# Caddy allowlist that never reaches this container's other routes in production (§12).
+# nginx allowlist (deployments/nginx.conf) that never reaches this container's other routes
+# in production (§12).
 # `text_completion` is excluded on purpose: no guide in §7.1 uses it, and allowing it would
 # bill through a path this platform never measured.
 ALLOWED_CALL_TYPES = frozenset(
